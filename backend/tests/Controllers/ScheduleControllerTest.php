@@ -1076,6 +1076,85 @@ class ScheduleControllerTest extends TestCase
 
         $this->assertEquals(400, $resp['status']);
     }
+
+    // ========== Pause vs. an in-flight ready-by run ==========
+
+    /**
+     * Plant a ready-by job whose wake-up cron fired $wakeAgoMin minutes ago (negative =
+     * still to come) and whose ready-by is $readyInMin minutes from now, relative to the
+     * real clock, since the controller doesn't take one.
+     */
+    private function plantReadyByRelativeToNow(string $jobId, int $wakeAgoMin, int $readyInMin): void
+    {
+        $la = new \DateTimeZone('America/Los_Angeles');
+        $now = new \DateTimeImmutable('now', $la);
+        $readyBy = $now->modify(sprintf('%+d minutes', $readyInMin))->format('H:i');
+        file_put_contents($this->jobsDir . '/' . $jobId . '.json', json_encode([
+            'jobId' => $jobId,
+            'action' => 'heat-to-target',
+            'endpoint' => '/api/maintenance/dtdt-wakeup',
+            'apiBaseUrl' => 'https://example.com',
+            'scheduledTime' => $readyBy,
+            'recurring' => true,
+            'createdAt' => '2026-11-01T00:00:00+00:00',
+            'timezone' => 'America/Los_Angeles',
+            'params' => ['target_temp_f' => 102.25, 'ready_by_time' => $readyBy, 'timezone' => 'America/Los_Angeles'],
+        ]));
+        $wake = $now->modify(sprintf('%+d minutes', -$wakeAgoMin))
+            ->setTimezone(new \DateTimeZone(TimeConverter::getSystemTimezone()));
+        $this->crontabAdapter->addEntry(sprintf(
+            "%d %d * * * '/x/cron-runner.sh' '%s' # HOTTUB:%s:TARGET:DAILY",
+            (int) $wake->format('i'),
+            (int) $wake->format('G'),
+            $jobId,
+            $jobId
+        ));
+    }
+
+    public function testPauseRefusedWhileTodaysReadyByRunIsInFlight(): void
+    {
+        [$controller] = $this->dtdtController();
+        $this->plantReadyByRelativeToNow('rec-f1f1f1f1', wakeAgoMin: 10, readyInMin: 60);
+        $readyByClock = (new \DateTimeImmutable('+60 minutes', new \DateTimeZone('America/Los_Angeles')))
+            ->format('g:i A');
+
+        $resp = $controller->pause('rec-f1f1f1f1');
+
+        $this->assertEquals(409, $resp['status']);
+        $this->assertSame('ready_by_in_flight', $resp['body']['code']);
+        $error = $resp['body']['error'];
+        $this->assertStringContainsString("Can't pause", $error);
+        $this->assertStringContainsString($readyByClock, $error);
+        // Points at what actually stops today's heat — not at deleting this event,
+        // which wouldn't stop it either.
+        $this->assertStringContainsString('one-time heat', $error);
+        $this->assertStringContainsString('heater off', $error);
+        $this->assertFalse($this->scheduler->isPaused('rec-f1f1f1f1'));
+    }
+
+    public function testPauseFailsClosedWhenTheCrontabCannotBeRead(): void
+    {
+        [$controller] = $this->dtdtController();
+        $this->plantReadyByRelativeToNow('rec-f3f3f3f3', wakeAgoMin: 10, readyInMin: 60);
+        $this->crontabAdapter->failNextList = true;
+
+        $resp = $controller->pause('rec-f3f3f3f3');
+
+        $this->assertEquals(500, $resp['status']);
+        $this->assertFalse($this->scheduler->isPaused('rec-f3f3f3f3'));
+    }
+
+    public function testPauseAllowedForReadyByJobOutsideTheWindow(): void
+    {
+        [$controller] = $this->dtdtController();
+        // Wake-up is still an hour away, so nothing is planned yet.
+        $this->plantReadyByRelativeToNow('rec-f2f2f2f2', wakeAgoMin: -60, readyInMin: 90);
+
+        $resp = $controller->pause('rec-f2f2f2f2');
+
+        $this->assertEquals(200, $resp['status']);
+        $this->assertTrue($this->scheduler->isPaused('rec-f2f2f2f2'));
+    }
 }
 
 /**
@@ -1085,6 +1164,9 @@ class MockCrontabAdapter implements CrontabAdapterInterface
 {
     /** @var array<string> */
     private array $entries = [];
+
+    /** Make the next listEntries() throw, as the real adapter does when `crontab -l` fails. */
+    public bool $failNextList = false;
 
     public function addEntry(string $entry): void
     {
@@ -1101,6 +1183,10 @@ class MockCrontabAdapter implements CrontabAdapterInterface
 
     public function listEntries(): array
     {
+        if ($this->failNextList) {
+            $this->failNextList = false;
+            throw new \RuntimeException('Failed to read crontab (exit code 1)');
+        }
         return $this->entries;
     }
 }

@@ -294,7 +294,7 @@ Auth levels (see Authentication & Roles): **public** (none) · **auth** (any val
 - `POST /api/schedule` - Schedule a future action (write)
 - `GET /api/schedule` - List scheduled jobs (auth)
 - `DELETE /api/schedule/{id}` - Cancel scheduled job (write)
-- `POST /api/schedule/{id}/pause` / `DELETE .../pause` - Pause a recurring job until resumed / resume it (write). Persistent `storage/state/pause-{id}.json`; `cron-runner.sh` honours it on every fire and never consumes it (a skip file is consumed after one run)
+- `POST /api/schedule/{id}/pause` / `DELETE .../pause` - Pause a recurring job until resumed / resume it (write). Persistent `storage/state/pause-{id}.json`; `cron-runner.sh` honours it on every fire and never consumes it (a skip file is consumed after one run). Pausing a ready-by job returns 409 `ready_by_in_flight` between its wake-up (read from its crontab entry) and its ready-by time, because the wake-up has already started or scheduled today's heat as a separate one-off that neither pausing nor deleting the daily job reaches
 - `GET /api/users` - List users (admin only)
 - `POST /api/users` - Create user, optionally `role: readonly` (admin only)
 - `DELETE /api/users/{username}` - Delete user; also revokes that user's tokens (admin only)

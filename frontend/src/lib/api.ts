@@ -232,6 +232,19 @@ export interface CreateUserResponse {
 // API base path - backend is at {base}/backend/public
 const API_BASE = `${base}/backend/public`;
 
+/**
+ * The server's own explanation for a failed request (its JSON `error`), falling back
+ * to a generic message when the body is missing or isn't JSON.
+ */
+async function failureMessage(response: Response): Promise<string> {
+	try {
+		const body = await response.json();
+		return body?.error || 'Request failed';
+	} catch {
+		return 'Request failed';
+	}
+}
+
 async function post<T = ApiResponse>(endpoint: string): Promise<T> {
 	const response = await fetch(`${API_BASE}${endpoint}`, {
 		method: 'POST',
@@ -241,7 +254,7 @@ async function post<T = ApiResponse>(endpoint: string): Promise<T> {
 		if (response.status === 401) {
 			throw new Error('Unauthorized');
 		}
-		throw new Error('Request failed');
+		throw new Error(await failureMessage(response));
 	}
 	return response.json();
 }
@@ -296,7 +309,7 @@ async function del(endpoint: string): Promise<{ success: boolean }> {
 		if (response.status === 403) {
 			throw new Error('Forbidden');
 		}
-		throw new Error('Request failed');
+		throw new Error(await failureMessage(response));
 	}
 	return response.json();
 }

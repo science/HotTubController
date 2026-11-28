@@ -304,6 +304,21 @@ describe('EventCard pause / resume', () => {
 		expect(onResume).toHaveBeenCalledWith(event);
 	});
 
+	it("a refused pause shows the server's explanation on the card, and a later success clears it", async () => {
+		const refusal =
+			"Can't pause right now. Today's run already started at 5:06 AM, when the heat was planned to be ready by 6:55 AM.";
+		const onPause = vi.fn().mockRejectedValueOnce(new Error(refusal)).mockResolvedValueOnce(undefined);
+		render(EventCard, {
+			props: { event: toEvent(recurringJob()), canAdjust: true, onRescheduleRecurring: vi.fn(), onPause }
+		});
+
+		await fireEvent.click(screen.getByTestId('event-pause'));
+		expect((await screen.findByTestId('event-pause-error')).textContent).toContain(refusal);
+
+		await fireEvent.click(screen.getByTestId('event-pause'));
+		await waitFor(() => expect(screen.queryByTestId('event-pause-error')).toBeNull());
+	});
+
 	it('a Guest sees that a card is paused but cannot resume it', () => {
 		render(EventCard, { props: { event: pausedEvent(), canAdjust: false, onResume: vi.fn() } });
 		expect(screen.getByTestId('event-paused')).toBeTruthy();

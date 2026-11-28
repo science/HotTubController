@@ -59,6 +59,36 @@ describe('API Client', () => {
 		await expect(api.heaterOn()).rejects.toThrow('Request failed');
 	});
 
+	describe('pause / resume errors', () => {
+		const refusal = "Can't pause right now. Today's run already started at 5:06 AM.";
+
+		it('pauseScheduledJob surfaces the server explanation, not a generic failure', async () => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn().mockResolvedValue({
+					ok: false,
+					status: 409,
+					json: () => Promise.resolve({ error: refusal, code: 'ready_by_in_flight' })
+				})
+			);
+
+			await expect(api.pauseScheduledJob('rec-1')).rejects.toThrow(refusal);
+		});
+
+		it('resumeScheduledJob surfaces the server explanation too', async () => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn().mockResolvedValue({
+					ok: false,
+					status: 400,
+					json: () => Promise.resolve({ error: 'Job is not paused' })
+				})
+			);
+
+			await expect(api.resumeScheduledJob('rec-1')).rejects.toThrow('Job is not paused');
+		});
+	});
+
 	describe('target temperature', () => {
 		it('heatToTarget calls correct endpoint with target temperature', async () => {
 			const mockFetch = vi.fn().mockResolvedValue({

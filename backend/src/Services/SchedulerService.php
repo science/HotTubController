@@ -643,6 +643,27 @@ class SchedulerService
     }
 
     /**
+     * The wall-clock time a daily job's cron actually fires, read from its crontab
+     * entry — in the SYSTEM timezone, where cron runs.
+     *
+     * For a ready-by job this is the wake-up, which exists nowhere else: the job file
+     * stores the ready-by time as its scheduledTime.
+     *
+     * @return array{hour: int, minute: int}|null Null if the job has no daily entry
+     */
+    public function getDailyFireClock(string $jobId): ?array
+    {
+        // The id must be followed by the ":LABEL" separator, so rec-ab12 can't match rec-ab123.
+        $pattern = '/^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*\s.*HOTTUB:' . preg_quote($jobId, '/') . ':/';
+        foreach ($this->crontabAdapter->listEntries() as $entry) {
+            if (preg_match($pattern, $entry, $m)) {
+                return ['hour' => (int) $m[2], 'minute' => (int) $m[1]];
+            }
+        }
+        return null;
+    }
+
+    /**
      * Read a single job's stored data, or null if it does not exist.
      */
     public function getJob(string $jobId): ?array

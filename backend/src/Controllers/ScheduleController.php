@@ -189,6 +189,34 @@ class ScheduleController
      */
     public function pause(string $jobId): array
     {
+        // A ready-by job's wake-up acts on today's run by itself (starts the heat, or
+        // schedules a separate one-off for it). Between the wake-up and the ready-by
+        // time a pause would be accepted but change nothing until tomorrow, so refuse
+        // and say what will actually stop today's heat.
+        // Fails closed: if the crontab can't be read, refuse rather than accept a pause
+        // that might not stop today's heat.
+        try {
+            $inFlight = $this->dtdtService?->findInFlightReadyByRun($jobId);
+        } catch (\RuntimeException $e) {
+            return ['status' => 500, 'body' => ['error' => 'Failed to pause job: ' . $e->getMessage()]];
+        }
+        if ($inFlight !== null) {
+            $wakeup = $inFlight['wakeup']->format('g:i A');
+            $readyBy = $inFlight['ready_by']->format('g:i A');
+            return [
+                'status' => 409,
+                'body' => [
+                    'error' => "Can't pause right now. Today's run already started at {$wakeup}, "
+                        . "when the heat was planned to be ready by {$readyBy}. Pausing won't stop it, "
+                        . "and neither would removing this daily event. To stop today's heat, remove its "
+                        . "one-time heat event from the schedule if there is one, or turn the heater off "
+                        . "if it's already heating. You can pause this event after {$readyBy}.",
+                    'code' => 'ready_by_in_flight',
+                    'readyBy' => $inFlight['ready_by']->format(\DateTime::ATOM),
+                ],
+            ];
+        }
+
         return $this->pauseStateChange(
             fn() => $this->scheduler->pauseJob($jobId),
             'Job paused',

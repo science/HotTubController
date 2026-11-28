@@ -45,7 +45,9 @@
 		canConfigureCurve?: boolean;
 		onSkip?: (event: LogicalEvent) => void;
 		onUnskip?: (event: LogicalEvent) => void;
-		onPause?: (event: LogicalEvent) => void;
+		/** May reject with a server explanation (e.g. a ready-by run already under way),
+		 *  which the card shows inline — too long and too important for a toast. */
+		onPause?: (event: LogicalEvent) => Promise<void> | void;
 		onResume?: (event: LogicalEvent) => void;
 		onCancel?: (event: LogicalEvent) => void;
 		onSaveTemp?: (jobId: string, tempF: number) => Promise<void> | void;
@@ -289,6 +291,22 @@
 		if (activeSegment === 'clamp_high') return key === 'hot';
 		// Interpolating segments are named for the point they start from.
 		return activeSegment === key;
+	}
+
+	// ── Pause ───────────────────────────────────────────────────────────────────
+	let pausing = $state(false);
+	let pauseError = $state<string | null>(null);
+	async function pause() {
+		if (pausing) return;
+		pausing = true;
+		pauseError = null;
+		try {
+			await onPause?.(event);
+		} catch (e) {
+			pauseError = e instanceof Error ? e.message : "Couldn't pause the event. Try again.";
+		} finally {
+			pausing = false;
+		}
 	}
 
 	let modeSwitching = $state(false);
@@ -589,7 +607,8 @@
 					>
 					<button
 						type="button"
-						onclick={() => onPause?.(event)}
+						onclick={pause}
+						disabled={pausing}
 						data-testid="event-pause"
 						class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
 						>Pause</button
@@ -633,7 +652,8 @@
 					{/if}
 					<button
 						type="button"
-						onclick={() => onPause?.(event)}
+						onclick={pause}
+						disabled={pausing}
 						data-testid="event-pause"
 						class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
 						>Pause</button
@@ -656,6 +676,12 @@
 					>Remove</button
 				>
 			</div>
+		{/if}
+
+		{#if pauseError}
+			<p class="mt-2 text-xs text-red-300" role="alert" data-testid="event-pause-error">
+				{pauseError}
+			</p>
 		{/if}
 
 		<!-- One home for the mode switch, whichever control row rendered above — a fixed

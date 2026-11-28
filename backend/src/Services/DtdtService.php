@@ -136,6 +136,66 @@ class DtdtService
     }
 
     /**
+     * Is today's run of a recurring ready-by job already under way?
+     *
+     * True from the moment its wake-up cron fires until its ready-by time. In that
+     * window the wake-up has already acted: it started the heat, scheduled a separate
+     * one-off to start it later, or decided none was needed. Nothing done to the
+     * recurring job now (pausing, skipping, even deleting it) reaches that run.
+     *
+     * The wake-up clock comes from the crontab, the only place it is stored.
+     *
+     * @param int|null $now Unix time to evaluate at (defaults to the real clock)
+     * @return array{wakeup: \DateTimeImmutable, ready_by: \DateTimeImmutable}|null
+     *         Both in the job's own timezone, ready for display; null when not in flight
+     */
+    public function findInFlightReadyByRun(string $jobId, ?int $now = null): ?array
+    {
+        $job = $this->schedulerService->getJob($jobId);
+        $readyByTime = $job['params']['ready_by_time'] ?? null;
+        if ($job === null || !($job['recurring'] ?? false) || $readyByTime === null) {
+            return null;
+        }
+
+        $clock = $this->schedulerService->getDailyFireClock($jobId);
+        if ($clock === null) {
+            return null;
+        }
+
+        $now ??= time();
+        $nowInstant = new \DateTimeImmutable('@' . $now);
+
+        // The most recent wake-up at or before now (cron runs in the system timezone).
+        $systemTz = new \DateTimeZone(TimeConverter::getSystemTimezone());
+        $wakeup = $nowInstant->setTimezone($systemTz)->setTime($clock['hour'], $clock['minute']);
+        if ($wakeup > $nowInstant) {
+            $wakeup = $wakeup->modify('-1 day');
+        }
+
+        // The ready-by that wake-up serves: the first ready-by wall clock after it.
+        $timezone = $job['timezone'] ?? $job['params']['timezone'] ?? null;
+        if ($timezone !== null) {
+            $displayTz = new \DateTimeZone($timezone);
+        } elseif (preg_match('/^\d{2}:\d{2}([+-]\d{2}:\d{2})$/', $readyByTime, $m)) {
+            $displayTz = new \DateTimeZone($m[1]); // legacy frozen offset
+        } else {
+            $displayTz = $systemTz;
+        }
+        [$readyHour, $readyMinute] = array_map('intval', explode(':', substr($readyByTime, 0, 5)));
+        $wakeup = $wakeup->setTimezone($displayTz);
+        $readyBy = $wakeup->setTime($readyHour, $readyMinute);
+        if ($readyBy <= $wakeup) {
+            $readyBy = $readyBy->modify('+1 day');
+        }
+
+        if ($nowInstant >= $readyBy) {
+            return null;
+        }
+
+        return ['wakeup' => $wakeup, 'ready_by' => $readyBy];
+    }
+
+    /**
      * Handle a wake-up call from the DTDT cron job.
      *
      * Reads current temperature, projects cooling, and either starts heating

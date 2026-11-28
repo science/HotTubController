@@ -54,13 +54,10 @@
 			error = err instanceof Error ? err.message : 'Failed to unskip';
 		}
 	}
+	// Errors propagate: the card shows a refused pause's explanation inline.
 	async function handlePause(e: LogicalEvent) {
-		try {
-			await pauseEvent(e);
-			await loadJobs();
-		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to pause';
-		}
+		await pauseEvent(e);
+		await loadJobs();
 	}
 	async function handleResume(e: LogicalEvent) {
 		try {

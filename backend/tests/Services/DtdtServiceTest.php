@@ -780,4 +780,135 @@ class DtdtServiceTest extends TestCase
             ]);
         return $mock;
     }
+
+    // ==================== findInFlightReadyByRun Tests ====================
+    //
+    // "In flight" = today's wake-up cron has fired but the ready-by time hasn't come.
+    // In that window the wake-up has already started the heat or scheduled a separate
+    // one-off for it, so pausing the recurring job can't stop today's run.
+
+    private const LA = 'America/Los_Angeles';
+
+    /**
+     * Plant a ready-by job file plus its crontab entry. The crontab line carries the
+     * wake-up wall clock in the SYSTEM timezone, exactly as the scheduler writes it.
+     */
+    private function plantReadyByJob(string $jobId, string $readyBy, string $wakeupLocal): void
+    {
+        file_put_contents($this->jobsDir . '/' . $jobId . '.json', json_encode([
+            'jobId' => $jobId,
+            'action' => 'heat-to-target',
+            'endpoint' => '/api/maintenance/dtdt-wakeup',
+            'apiBaseUrl' => $this->apiBaseUrl,
+            'scheduledTime' => $readyBy,
+            'recurring' => true,
+            'createdAt' => '2026-11-01T00:00:00+00:00',
+            'timezone' => self::LA,
+            'params' => ['target_temp_f' => 102.25, 'ready_by_time' => $readyBy, 'timezone' => self::LA],
+        ]));
+
+        $wake = (new \DateTimeImmutable($wakeupLocal, new \DateTimeZone(self::LA)))
+            ->setTimezone(new \DateTimeZone(TimeConverter::getSystemTimezone()));
+        $this->crontabAdapter->addEntry(sprintf(
+            "%d %d * * * '%s' '%s' # HOTTUB:%s:TARGET:DAILY",
+            (int) $wake->format('i'),
+            (int) $wake->format('G'),
+            $this->cronRunnerPath,
+            $jobId,
+            $jobId
+        ));
+    }
+
+    private static function at(string $localLa): int
+    {
+        return (new \DateTimeImmutable($localLa, new \DateTimeZone(self::LA)))->getTimestamp();
+    }
+
+    /** @test */
+    public function inFlightBetweenWakeupAndReadyBy(): void
+    {
+        $this->plantReadyByJob('rec-aaaa0001', '06:55', '2026-11-27 05:06');
+
+        $run = $this->createService()->findInFlightReadyByRun('rec-aaaa0001', self::at('2026-11-27 05:40'));
+
+        $this->assertNotNull($run);
+        $this->assertSame('2026-11-27 05:06', $run['wakeup']->format('Y-m-d H:i'));
+        $this->assertSame('2026-11-27 06:55', $run['ready_by']->format('Y-m-d H:i'));
+        // Reported in the job's own timezone, ready for display.
+        $this->assertSame(self::LA, $run['ready_by']->getTimezone()->getName());
+    }
+
+    /** @test */
+    public function inFlightFromTheWakeupMinuteItself(): void
+    {
+        $this->plantReadyByJob('rec-aaaa0002', '06:55', '2026-11-27 05:06');
+
+        $this->assertNotNull(
+            $this->createService()->findInFlightReadyByRun('rec-aaaa0002', self::at('2026-11-27 05:06'))
+        );
+    }
+
+    /** @test */
+    public function notInFlightBeforeTheWakeup(): void
+    {
+        $this->plantReadyByJob('rec-aaaa0003', '06:55', '2026-11-27 05:06');
+
+        $this->assertNull(
+            $this->createService()->findInFlightReadyByRun('rec-aaaa0003', self::at('2026-11-27 05:05'))
+        );
+    }
+
+    /** @test */
+    public function notInFlightOnceReadyByArrives(): void
+    {
+        $this->plantReadyByJob('rec-aaaa0004', '06:55', '2026-11-27 05:06');
+        $service = $this->createService();
+
+        $this->assertNull($service->findInFlightReadyByRun('rec-aaaa0004', self::at('2026-11-27 06:55')));
+        $this->assertNull($service->findInFlightReadyByRun('rec-aaaa0004', self::at('2026-11-27 14:00')));
+    }
+
+    /** @test */
+    public function inFlightAcrossMidnight(): void
+    {
+        // Ready by 00:30; worst-case wake-up the evening before at 22:40.
+        $this->plantReadyByJob('rec-aaaa0005', '00:30', '2026-11-27 22:40');
+        $service = $this->createService();
+
+        $late = $service->findInFlightReadyByRun('rec-aaaa0005', self::at('2026-11-27 23:30'));
+        $this->assertNotNull($late);
+        $this->assertSame('2026-11-28 00:30', $late['ready_by']->format('Y-m-d H:i'));
+
+        $afterMidnight = $service->findInFlightReadyByRun('rec-aaaa0005', self::at('2026-11-28 00:10'));
+        $this->assertNotNull($afterMidnight);
+        $this->assertSame('2026-11-27 22:40', $afterMidnight['wakeup']->format('Y-m-d H:i'));
+
+        $this->assertNull($service->findInFlightReadyByRun('rec-aaaa0005', self::at('2026-11-28 00:31')));
+    }
+
+    /** @test */
+    public function neverInFlightForAStartAtJob(): void
+    {
+        // A plain daily heat has no ready-by time: its cron IS the heat, nothing pends.
+        $job = $this->schedulerService->scheduleJob('heat-to-target', '06:30', recurring: true, params: ['target_temp_f' => 102]);
+
+        $this->assertNull($this->createService()->findInFlightReadyByRun($job['jobId']));
+    }
+
+    /** @test */
+    public function notInFlightWithoutACrontabEntry(): void
+    {
+        $this->plantReadyByJob('rec-aaaa0006', '06:55', '2026-11-27 05:06');
+        $this->crontabAdapter->removeByPattern('HOTTUB:rec-aaaa0006');
+
+        $this->assertNull(
+            $this->createService()->findInFlightReadyByRun('rec-aaaa0006', self::at('2026-11-27 05:40'))
+        );
+    }
+
+    /** @test */
+    public function notInFlightForAMissingJob(): void
+    {
+        $this->assertNull($this->createService()->findInFlightReadyByRun('rec-nope0000'));
+    }
 }

@@ -2180,6 +2180,35 @@ class SchedulerServiceTest extends TestCase
 
         $this->recursiveDeleteDir($baseDir);
     }
+
+    // ========== getDailyFireClock Tests ==========
+
+    public function testGetDailyFireClockReadsTheCrontabEntry(): void
+    {
+        $adapter = new MockCrontabAdapter();
+        $adapter->setInitialEntries([
+            "6 8 * * * '/x/cron-runner.sh' 'rec-ab12cd34' # HOTTUB:rec-ab12cd34:TARGET:DAILY",
+        ]);
+        $scheduler = new SchedulerService($this->jobsDir, $this->cronRunnerPath, $this->apiBaseUrl, $adapter);
+
+        $this->assertSame(['hour' => 8, 'minute' => 6], $scheduler->getDailyFireClock('rec-ab12cd34'));
+    }
+
+    public function testGetDailyFireClockDoesNotMatchAJobWhoseIdMerelyStartsTheSame(): void
+    {
+        $adapter = new MockCrontabAdapter();
+        $adapter->setInitialEntries([
+            "15 9 * * * '/x/cron-runner.sh' 'rec-ab12cd345' # HOTTUB:rec-ab12cd345:TARGET:DAILY",
+        ]);
+        $scheduler = new SchedulerService($this->jobsDir, $this->cronRunnerPath, $this->apiBaseUrl, $adapter);
+
+        $this->assertNull($scheduler->getDailyFireClock('rec-ab12cd34'));
+    }
+
+    public function testGetDailyFireClockIsNullWithoutAnEntry(): void
+    {
+        $this->assertNull($this->scheduler->getDailyFireClock('rec-missing0'));
+    }
 }
 
 /**

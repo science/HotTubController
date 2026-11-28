@@ -143,13 +143,10 @@
 			failToast("Couldn't resume the next run. Try again.");
 		}
 	}
+	// Errors propagate: the card shows a refused pause's explanation inline.
 	async function handlePause(e: LogicalEvent) {
-		try {
-			await pauseEvent(e);
-			await reloadJobs();
-		} catch {
-			failToast("Couldn't pause the event. Try again.");
-		}
+		await pauseEvent(e);
+		await reloadJobs();
 	}
 	async function handleResume(e: LogicalEvent) {
 		try {

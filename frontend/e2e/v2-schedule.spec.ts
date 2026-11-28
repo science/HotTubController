@@ -85,6 +85,42 @@ test.describe('v2 Schedule tab', () => {
 		await expect(card).toHaveCount(0, { timeout: 10000 });
 	});
 
+	test("a refused pause shows the server's explanation on the card and leaves it unpaused", async ({
+		page
+	}) => {
+		// The real refusal needs a ready-by job inside its wake-up window — clock- and
+		// crontab-dependent, so it's covered by the backend suite. Here we answer the
+		// pause with the backend's 409 shape and check the browser path end to end.
+		const refusal =
+			"Can't pause right now. Today's run already started at 5:06 AM, when the heat was planned to be ready by 6:55 AM.";
+		await page.route('**/api/schedule/*/pause', (route) =>
+			route.request().method() === 'POST'
+				? route.fulfill({
+						status: 409,
+						contentType: 'application/json',
+						body: JSON.stringify({ error: refusal, code: 'ready_by_in_flight' })
+					})
+				: route.continue()
+		);
+
+		const card = page.locator('[data-testid="event-card"]', { hasText: 'Heat to 100.75' });
+		await page.getByTestId('schedule-add').click();
+		const sheet = page.getByTestId('schedule-add-sheet');
+		await expect(sheet).toBeVisible();
+		await sheet.getByTestId('add-temp').fill('100.75');
+		await sheet.getByTestId('add-time').fill('07:45');
+		await sheet.getByTestId('add-submit').click();
+		await expect(card).toHaveCount(1, { timeout: 10000 });
+
+		await card.getByTestId('event-pause').click();
+		await expect(card.getByTestId('event-pause-error')).toContainText(refusal, { timeout: 10000 });
+		await expect(card.getByTestId('event-paused')).toHaveCount(0);
+		await expect(card.getByTestId('event-pause')).toBeVisible();
+
+		await card.getByTestId('event-cancel').click();
+		await expect(card).toHaveCount(0, { timeout: 10000 });
+	});
+
 	test('one-time heat ± is staged: Save persists in place, Discard reverts', async ({ page }) => {
 		// Add a one-time heat-to-target tomorrow at 14:00, unique temp 106.25°F.
 		await page.getByTestId('schedule-add').click();
