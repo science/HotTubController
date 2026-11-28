@@ -336,6 +336,9 @@ $router->put('/api/schedule/{id}/heat-mode', fn($params) => handleScheduleUpdate
 $router->put('/api/schedule/{id}/reschedule', fn($params) => handleScheduleReschedule($scheduleController, $params['id']), $requireWrite);
 $router->post('/api/schedule/{id}/skip', fn($params) => $scheduleController->skip($params['id']), $requireWrite);
 $router->delete('/api/schedule/{id}/skip', fn($params) => $scheduleController->unskip($params['id']), $requireWrite);
+// Pause a recurring job indefinitely (POST) / resume it (DELETE).
+$router->post('/api/schedule/{id}/pause', fn($params) => $scheduleController->pause($params['id']), $requireWrite);
+$router->delete('/api/schedule/{id}/pause', fn($params) => $scheduleController->resume($params['id']), $requireWrite);
 // "Adjust just the next run": skip the recurring + a mode-aware one-off override (POST);
 // undo back to the daily default (DELETE).
 $router->post('/api/schedule/{id}/override-next', fn($params) => handleScheduleOverrideNext($scheduleController, $params['id']), $requireWrite);

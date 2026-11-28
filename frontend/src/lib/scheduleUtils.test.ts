@@ -325,6 +325,48 @@ describe('scheduleUtils', () => {
 			expect(events[1].key).toBe('rec-1');
 		});
 
+		it('a plain recurring event is not paused', () => {
+			expect(foldScheduledEvents([recurring()], now)[0].paused).toBe(false);
+		});
+
+		it('represents a paused recurring event as paused, not skipped', () => {
+			const events = foldScheduledEvents([recurring({ paused: true, pausedAt: '2026-06-24T12:00:00Z' })], now);
+			expect(events).toHaveLength(1);
+			const e = events[0];
+			expect(e.key).toBe('rec-1');
+			expect(e.recurring).toBe(true);
+			expect(e.paused).toBe(true);
+			expect(e.skipped).toBe(false);
+			expect(e.overridden).toBe(false);
+		});
+
+		it('a pause wins over a leftover skip flag', () => {
+			// The backend drops the skip when pausing; don't trust that the list agrees.
+			const e = foldScheduledEvents([skipped({ paused: true })], now)[0];
+			expect(e.paused).toBe(true);
+			expect(e.skipped).toBe(false);
+		});
+
+		it('an override that exists alongside a pause still shows as adjusted', () => {
+			// The override one-off fires regardless of the parent's pause, so the truthful
+			// card is the adjusted one — not a "paused" card that then heats the tub.
+			const e = foldScheduledEvents([recurring({ paused: true }), overrideOneOff()], now)[0];
+			expect(e.overridden).toBe(true);
+			expect(e.paused).toBe(false);
+		});
+
+		it('sorts paused events after everything that will actually run', () => {
+			const muchLaterOneOff: ScheduledJob = {
+				jobId: 'job-later',
+				action: 'pump-run',
+				scheduledTime: '2026-07-10T21:00:00-07:00',
+				createdAt: '2026-06-25T00:00:00Z',
+				recurring: false
+			};
+			const events = foldScheduledEvents([recurring({ paused: true }), muchLaterOneOff], now);
+			expect(events.map((e) => e.key)).toEqual(['job-later', 'rec-1']);
+		});
+
 		it('treats an override whose parent is missing as a standalone entry', () => {
 			const events = foldScheduledEvents([overrideOneOff()], now);
 			expect(events).toHaveLength(1);

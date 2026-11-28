@@ -352,9 +352,16 @@ class SchedulerService
                     $job['params'] = $jobData['params'];
                 }
 
-                // Add skip info for recurring jobs
+                // Add pause + skip info for recurring jobs
                 if ($job['recurring']) {
                     $jobId = $job['jobId'];
+
+                    $pauseData = $this->getPauseData($jobId);
+                    $job['paused'] = $pauseData !== null;
+                    if ($pauseData !== null && isset($pauseData['paused_at'])) {
+                        $job['pausedAt'] = $pauseData['paused_at'];
+                    }
+
                     $isSkipped = $this->isSkipped($jobId);
                     $job['skipped'] = $isSkipped;
 
@@ -451,6 +458,10 @@ class SchedulerService
             throw new InvalidArgumentException('Job is already skipped');
         }
 
+        if ($this->isPaused($jobId)) {
+            throw new InvalidArgumentException('Job is paused; resume it before skipping');
+        }
+
         // Compute skip_date in system timezone
         $systemTz = TimeConverter::getSystemTimezone();
         $systemTzObj = new \DateTimeZone($systemTz);
@@ -543,6 +554,92 @@ class SchedulerService
             return null;
         }
         return json_decode($content, true);
+    }
+
+    /**
+     * Pause a recurring job indefinitely, until resumed.
+     *
+     * Writes a pause file that cron-runner.sh checks on every fire. Unlike a skip
+     * file it is never consumed: the crontab entry and the job file stay in place,
+     * so the cron still fires daily (and keeps its health check pinged) but exits
+     * before calling the API. Any pending one-day skip is dropped, because the
+     * pause supersedes it and a leftover skip could swallow the first run after
+     * resuming.
+     *
+     * @throws InvalidArgumentException If job not found, not recurring, or already paused
+     */
+    public function pauseJob(string $jobId): void
+    {
+        $jobData = $this->getJob($jobId);
+        if ($jobData === null) {
+            throw new InvalidArgumentException('Job not found: ' . $jobId);
+        }
+
+        if (!($jobData['recurring'] ?? false)) {
+            throw new InvalidArgumentException('Can only pause recurring jobs');
+        }
+
+        if ($this->isPaused($jobId)) {
+            throw new InvalidArgumentException('Job is already paused');
+        }
+
+        $pauseData = [
+            'paused_at' => (new \DateTime())->format(\DateTime::ATOM),
+        ];
+        file_put_contents($this->pauseFilePath($jobId), json_encode($pauseData, JSON_PRETTY_PRINT));
+
+        $skipFile = $this->stateDir . '/skip-' . $jobId . '.json';
+        if (file_exists($skipFile)) {
+            unlink($skipFile);
+        }
+    }
+
+    /**
+     * Resume a paused recurring job. Its next scheduled occurrence runs normally.
+     *
+     * @throws InvalidArgumentException If job not found or not paused
+     */
+    public function resumeJob(string $jobId): void
+    {
+        if ($this->getJob($jobId) === null) {
+            throw new InvalidArgumentException('Job not found: ' . $jobId);
+        }
+
+        if (!$this->isPaused($jobId)) {
+            throw new InvalidArgumentException('Job is not paused');
+        }
+
+        unlink($this->pauseFilePath($jobId));
+    }
+
+    /**
+     * Check whether a recurring job is paused.
+     */
+    public function isPaused(string $jobId): bool
+    {
+        return file_exists($this->pauseFilePath($jobId));
+    }
+
+    /**
+     * Get pause data for a job, or null if not paused.
+     *
+     * @return array{paused_at: string}|null
+     */
+    public function getPauseData(string $jobId): ?array
+    {
+        $pauseFile = $this->pauseFilePath($jobId);
+        if (!file_exists($pauseFile)) {
+            return null;
+        }
+        $data = json_decode((string) file_get_contents($pauseFile), true);
+        // A present-but-unreadable file still pauses the job (cron-runner.sh only
+        // checks existence), so report it as paused rather than active.
+        return is_array($data) ? $data : [];
+    }
+
+    private function pauseFilePath(string $jobId): string
+    {
+        return $this->stateDir . '/pause-' . $jobId . '.json';
     }
 
     /**
@@ -872,6 +969,11 @@ class SchedulerService
         $skipFile = $this->stateDir . '/skip-' . $jobId . '.json';
         if (file_exists($skipFile)) {
             unlink($skipFile);
+        }
+
+        // Clean up any pause file
+        if (file_exists($this->pauseFilePath($jobId))) {
+            unlink($this->pauseFilePath($jobId));
         }
     }
 

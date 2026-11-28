@@ -3,7 +3,7 @@
 	import { api, type ScheduledJob } from '$lib/api';
 	import { canSchedule, canConfigure } from '$lib/roles';
 	import { foldScheduledEvents, getTimezoneOffset, type LogicalEvent } from '$lib/scheduleUtils';
-	import { skipEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
+	import { skipEvent, pauseEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
 	import { fetchStatus } from '$lib/stores/equipmentStatus.svelte';
 	import {
 		getTargetTempF,
@@ -52,6 +52,22 @@
 			await loadJobs();
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Failed to unskip';
+		}
+	}
+	async function handlePause(e: LogicalEvent) {
+		try {
+			await pauseEvent(e);
+			await loadJobs();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to pause';
+		}
+	}
+	async function handleResume(e: LogicalEvent) {
+		try {
+			await api.resumeScheduledJob(e.key);
+			await loadJobs();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to resume';
 		}
 	}
 	async function handleCancel(e: LogicalEvent) {
@@ -318,6 +334,8 @@
 						onSetHeatMode={handleSetHeatMode}
 						onSkip={handleSkip}
 						onUnskip={handleUnskip}
+						onPause={handlePause}
+						onResume={handleResume}
 						onCancel={handleCancel}
 						onSaveTemp={handleSaveTemp}
 						onReschedule={handleReschedule}

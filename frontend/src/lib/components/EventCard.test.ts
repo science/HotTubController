@@ -222,6 +222,95 @@ describe('EventCard recurring staging — permanent mode (Schedule tab)', () => 
 	});
 });
 
+describe('EventCard pause / resume', () => {
+	beforeEach(() => vi.clearAllMocks());
+
+	const pausedEvent = (overrides: Partial<ScheduledJob> = {}) =>
+		toEvent(recurringJob({ paused: true, pausedAt: '2026-06-24T12:00:00Z', ...overrides }));
+
+	it('offers Pause on a clean recurring heat card and reports the event', async () => {
+		const onPause = vi.fn();
+		const event = toEvent(recurringJob());
+		render(EventCard, {
+			props: { event, canAdjust: true, onRescheduleRecurring: vi.fn(), onPause }
+		});
+
+		await fireEvent.click(screen.getByTestId('event-pause'));
+		expect(onPause).toHaveBeenCalledWith(event);
+	});
+
+	it('offers Pause in Home override mode too', () => {
+		render(EventCard, {
+			props: { event: toEvent(recurringJob()), canAdjust: true, onOverrideNext: vi.fn(), onPause: vi.fn() }
+		});
+		expect(screen.getByTestId('event-pause')).toBeTruthy();
+	});
+
+	it('offers Pause on a recurring non-heat card', () => {
+		render(EventCard, {
+			props: {
+				event: toEvent(recurringJob({ action: 'pump-run', params: undefined })),
+				canAdjust: true,
+				onPause: vi.fn()
+			}
+		});
+		expect(screen.getByTestId('event-skip')).toBeTruthy();
+		expect(screen.getByTestId('event-pause')).toBeTruthy();
+	});
+
+	it('offers Pause on a skipped card alongside Unskip', () => {
+		render(EventCard, {
+			props: {
+				event: toEvent(
+					recurringJob({ skipped: true, skipDate: '2026-06-27', resumeDate: '2026-06-28' })
+				),
+				canAdjust: true,
+				onPause: vi.fn()
+			}
+		});
+		expect(screen.getByTestId('event-unskip')).toBeTruthy();
+		expect(screen.getByTestId('event-pause')).toBeTruthy();
+	});
+
+	it('never offers Pause on a one-off', () => {
+		render(EventCard, {
+			props: { event: toEvent(oneOffJob()), canAdjust: true, onReschedule: vi.fn(), onPause: vi.fn() }
+		});
+		expect(screen.queryByTestId('event-pause')).toBeNull();
+	});
+
+	it('a paused card shows the paused badge and state, with Resume in place of the run controls', async () => {
+		const onResume = vi.fn();
+		const event = pausedEvent();
+		render(EventCard, {
+			props: { event, canAdjust: true, onRescheduleRecurring: vi.fn(), onResume }
+		});
+
+		expect(screen.getByTestId('event-paused')).toBeTruthy();
+		expect(screen.getByTestId('event-pause-state').textContent).toContain('paused');
+		// The when-line names the daily time but promises no next run.
+		const when = screen.getByTestId('event-when').textContent ?? '';
+		expect(when).toContain('paused');
+		expect(when).not.toContain('next');
+		// No steppers, no skip, no second pause.
+		expect(screen.queryByRole('button', { name: '15 minutes later' })).toBeNull();
+		expect(screen.queryByTestId('event-skip')).toBeNull();
+		expect(screen.queryByTestId('event-unskip')).toBeNull();
+		expect(screen.queryByTestId('event-pause')).toBeNull();
+		// Remove stays available.
+		expect(screen.getByTestId('event-cancel')).toBeTruthy();
+
+		await fireEvent.click(screen.getByTestId('event-resume'));
+		expect(onResume).toHaveBeenCalledWith(event);
+	});
+
+	it('a Guest sees that a card is paused but cannot resume it', () => {
+		render(EventCard, { props: { event: pausedEvent(), canAdjust: false, onResume: vi.fn() } });
+		expect(screen.getByTestId('event-paused')).toBeTruthy();
+		expect(screen.queryByTestId('event-resume')).toBeNull();
+	});
+});
+
 describe('EventCard recurring staging — override mode (Home)', () => {
 	beforeEach(() => vi.clearAllMocks());
 

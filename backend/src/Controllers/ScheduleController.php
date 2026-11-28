@@ -183,6 +183,50 @@ class ScheduleController
     }
 
     /**
+     * POST /api/schedule/{id}/pause - Pause a recurring job until resumed.
+     *
+     * @return array{status: int, body: array}
+     */
+    public function pause(string $jobId): array
+    {
+        return $this->pauseStateChange(
+            fn() => $this->scheduler->pauseJob($jobId),
+            'Job paused',
+            'pause'
+        );
+    }
+
+    /**
+     * DELETE /api/schedule/{id}/pause - Resume a paused recurring job.
+     *
+     * @return array{status: int, body: array}
+     */
+    public function resume(string $jobId): array
+    {
+        return $this->pauseStateChange(
+            fn() => $this->scheduler->resumeJob($jobId),
+            'Job resumed',
+            'resume'
+        );
+    }
+
+    /**
+     * @param callable(): void $change
+     * @return array{status: int, body: array}
+     */
+    private function pauseStateChange(callable $change, string $successMessage, string $verb): array
+    {
+        try {
+            $change();
+            return ['status' => 200, 'body' => ['success' => true, 'message' => $successMessage]];
+        } catch (InvalidArgumentException $e) {
+            return ['status' => 400, 'body' => ['error' => $e->getMessage()]];
+        } catch (\Exception $e) {
+            return ['status' => 500, 'body' => ['error' => "Failed to {$verb} job: " . $e->getMessage()]];
+        }
+    }
+
+    /**
      * PUT /api/schedule/{id}/target-temp - Update target temperature for a heat-to-target job.
      *
      * @param string $jobId The job ID to update

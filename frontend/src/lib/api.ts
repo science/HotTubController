@@ -29,6 +29,9 @@ export interface ScheduledJob {
 	skipped?: boolean;
 	skipDate?: string;
 	resumeDate?: string;
+	/** Recurring only: paused indefinitely — the cron fires but does nothing until resumed. */
+	paused?: boolean;
+	pausedAt?: string;
 }
 
 export interface ScheduleListResponse {
@@ -354,6 +357,9 @@ export const api = {
 		put<ScheduledJob>(`/api/schedule/${jobId}/heat-mode`, { dynamic }),
 	skipScheduledJob: (jobId: string) => post(`/api/schedule/${jobId}/skip`),
 	unskipScheduledJob: (jobId: string) => del(`/api/schedule/${jobId}/skip`),
+	// Pause a recurring job until resumed (unlike skip, which covers one run).
+	pauseScheduledJob: (jobId: string) => post(`/api/schedule/${jobId}/pause`),
+	resumeScheduledJob: (jobId: string) => del(`/api/schedule/${jobId}/pause`),
 	// "Adjust just the next run" of a recurring job: skip it + a mode-aware one-off
 	// override at the new HH:MM time/temp. clearOverrideNext undoes back to the default.
 	overrideNextOccurrence: (jobId: string, scheduledTime: string, target_temp_f: number) =>

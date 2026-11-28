@@ -74,6 +74,28 @@ else
 fi
 
 # ============================================================
+# STEP 0.4: CHECK FOR PAUSE FILE (recurring jobs only)
+# A pause file means "don't run until resumed". Unlike a skip
+# file it is NEVER consumed here — only the API's resume
+# (DELETE /api/schedule/{id}/pause) or cancelling the job
+# removes it. The crontab entry and job file stay in place.
+# ============================================================
+if [ "$IS_RECURRING" = "true" ]; then
+    PAUSE_FILE="$STORAGE_DIR/state/pause-${JOB_ID}.json"
+    if [ -f "$PAUSE_FILE" ]; then
+        log "PAUSED: Job is paused until resumed, not executing"
+        # Still ping healthcheck (cron IS firing, the pause is intentional)
+        HEALTHCHECK_PING_URL=$(grep -o '"healthcheckPingUrl"[[:space:]]*:[[:space:]]*"[^"]*"' \
+            "$JOB_FILE" 2>/dev/null | sed 's/.*:.*"\([^"]*\)"/\1/' || true)
+        if [ -n "$HEALTHCHECK_PING_URL" ]; then
+            curl -s -o /dev/null "$HEALTHCHECK_PING_URL" --max-time 10 2>/dev/null || true
+        fi
+        log "Execution complete (PAUSED)"
+        exit 0
+    fi
+fi
+
+# ============================================================
 # STEP 0.5: CHECK FOR SKIP FILE (recurring jobs only)
 # A skip file is a dated token that the API creates when the
 # user wants to skip the next occurrence. The file is ALWAYS

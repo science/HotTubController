@@ -412,6 +412,85 @@ class ScheduleControllerTest extends TestCase
         $this->assertArrayHasKey('error', $response['body']);
     }
 
+    // ========== Pause/Resume Tests ==========
+
+    private function createRecurringHeaterOn(): string
+    {
+        $createResponse = $this->controller->create([
+            'action' => 'heater-on',
+            'scheduledTime' => '06:30',
+            'recurring' => true,
+        ]);
+        return $createResponse['body']['jobId'];
+    }
+
+    public function testPauseReturns200ForRecurringJob(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+
+        $response = $this->controller->pause($jobId);
+
+        $this->assertEquals(200, $response['status']);
+        $this->assertTrue($response['body']['success']);
+        $this->assertTrue($this->scheduler->isPaused($jobId));
+    }
+
+    public function testPauseReturns400ForNonRecurring(): void
+    {
+        $createResponse = $this->controller->create([
+            'action' => 'heater-on',
+            'scheduledTime' => '2030-12-11T06:30:00',
+        ]);
+
+        $response = $this->controller->pause($createResponse['body']['jobId']);
+
+        $this->assertEquals(400, $response['status']);
+        $this->assertArrayHasKey('error', $response['body']);
+    }
+
+    public function testPauseReturns400WhenAlreadyPaused(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+
+        $response = $this->controller->pause($jobId);
+
+        $this->assertEquals(400, $response['status']);
+        $this->assertArrayHasKey('error', $response['body']);
+    }
+
+    public function testResumeReturns200WhenPaused(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+
+        $response = $this->controller->resume($jobId);
+
+        $this->assertEquals(200, $response['status']);
+        $this->assertTrue($response['body']['success']);
+        $this->assertFalse($this->scheduler->isPaused($jobId));
+    }
+
+    public function testResumeReturns400WhenNotPaused(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+
+        $response = $this->controller->resume($jobId);
+
+        $this->assertEquals(400, $response['status']);
+        $this->assertArrayHasKey('error', $response['body']);
+    }
+
+    public function testListShowsPausedJob(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+
+        $jobs = $this->controller->list()['body']['jobs'];
+
+        $this->assertTrue($jobs[0]['paused']);
+    }
+
     // ========== PUT /api/schedule/{id}/target-temp Tests ==========
 
     public function testUpdateTargetTempReturns200OnSuccess(): void
@@ -637,6 +716,20 @@ class ScheduleControllerTest extends TestCase
         $this->assertEquals(104.0, $overrides[0]['params']['target_temp_f']);
         $this->assertFalse($overrides[0]['recurring']);
         $this->assertEquals('/api/equipment/heat-to-target', $overrides[0]['endpoint']);
+    }
+
+    public function testOverrideNextRefusedWhilePaused(): void
+    {
+        // An override one-off fires regardless of the parent's pause, so creating one
+        // on a paused job would heat the tub while the card says "paused".
+        [$controller] = $this->dtdtController();
+        $parentId = $this->createRecurringParent($controller);
+        $this->scheduler->pauseJob($parentId);
+
+        $resp = $controller->overrideNext($parentId, ['scheduledTime' => '08:00', 'target_temp_f' => 104]);
+
+        $this->assertEquals(400, $resp['status']);
+        $this->assertCount(0, $this->findOverrides($parentId));
     }
 
     public function testOverrideNextIsIdempotentReplace(): void

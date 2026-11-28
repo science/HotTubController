@@ -262,6 +262,76 @@ class CronRunnerTest extends TestCase
         $this->assertStringContainsString('Calling API', $log, 'Should attempt API call');
     }
 
+    // ========== Pause File Tests ==========
+
+    public function testPausedRecurringJobDoesNotCallApiAndKeepsPauseFile(): void
+    {
+        $this->createEnvFile([
+            'APP_ENV' => 'testing',
+            'CRON_JWT' => 'test-jwt-token',
+        ]);
+
+        $this->createJobFile('rec-paused123', [
+            'jobId' => 'rec-paused123',
+            'endpoint' => '/api/equipment/heater/on',
+            'apiBaseUrl' => 'http://localhost:8080',
+            'recurring' => true,
+        ]);
+
+        $pauseFile = $this->testDir . '/storage/state/pause-rec-paused123.json';
+        file_put_contents($pauseFile, json_encode(['paused_at' => date('c')]));
+
+        $output = [];
+        $exitCode = 0;
+        exec(
+            sprintf('bash %s %s 2>&1', escapeshellarg($this->scriptPath), 'rec-paused123'),
+            $output,
+            $exitCode
+        );
+
+        $this->assertEquals(0, $exitCode, 'A pause is intentional, not an error');
+
+        $log = $this->getLogContents();
+        $this->assertStringContainsString('PAUSED', $log);
+        $this->assertStringNotContainsString('Calling API', $log, 'A paused job must not call the API');
+
+        // Unlike a skip, a pause is never consumed — it holds until Resume.
+        $this->assertFileExists($pauseFile, 'Pause file must survive the run');
+        $this->assertFileExists($this->testDir . '/storage/scheduled-jobs/rec-paused123.json');
+    }
+
+    public function testOneOffJobIgnoresPauseFile(): void
+    {
+        $this->createEnvFile([
+            'APP_ENV' => 'testing',
+            'CRON_JWT' => 'test-jwt-token',
+        ]);
+
+        $this->createJobFile('job-oneoff222', [
+            'jobId' => 'job-oneoff222',
+            'endpoint' => '/api/equipment/heater/on',
+            'apiBaseUrl' => 'http://localhost:8080',
+            'recurring' => false,
+        ]);
+
+        file_put_contents(
+            $this->testDir . '/storage/state/pause-job-oneoff222.json',
+            json_encode(['paused_at' => date('c')])
+        );
+
+        $output = [];
+        $exitCode = 0;
+        exec(
+            sprintf('bash %s %s 2>&1', escapeshellarg($this->scriptPath), 'job-oneoff222'),
+            $output,
+            $exitCode
+        );
+
+        $log = $this->getLogContents();
+        $this->assertStringNotContainsString('PAUSED', $log, 'One-off jobs should not check pause files');
+        $this->assertStringContainsString('Calling API', $log);
+    }
+
     public function testOneOffJobIgnoresSkipFile(): void
     {
         $this->createEnvFile([

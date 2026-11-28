@@ -442,6 +442,8 @@ hot-tub-controller/
 | DELETE | `/api/schedule/{id}` | Cancel a scheduled job |
 | POST | `/api/schedule/{id}/skip` | Skip next occurrence of recurring job |
 | DELETE | `/api/schedule/{id}/skip` | Unskip a recurring job |
+| POST | `/api/schedule/{id}/pause` | Pause a recurring job until resumed |
+| DELETE | `/api/schedule/{id}/pause` | Resume a paused recurring job |
 | GET | `/api/esp32/sensors` | List ESP32 sensors with config |
 | PUT | `/api/esp32/sensors/{address}` | Update sensor role/calibration |
 

@@ -50,6 +50,41 @@ test.describe('v2 Schedule tab', () => {
 		await expect(card).toHaveCount(0, { timeout: 10000 });
 	});
 
+	test('pause a daily heat event indefinitely, survive a reload, then resume it', async ({
+		page
+	}) => {
+		const card = page.locator('[data-testid="event-card"]', { hasText: 'Heat to 101.75' });
+
+		await page.getByTestId('schedule-add').click();
+		const sheet = page.getByTestId('schedule-add-sheet');
+		await expect(sheet).toBeVisible();
+		await sheet.getByTestId('add-temp').fill('101.75');
+		await sheet.getByTestId('add-time').fill('07:15');
+		await sheet.getByTestId('add-submit').click();
+		await expect(card).toHaveCount(1, { timeout: 10000 });
+
+		// Pause → paused badge, no run controls, Resume offered.
+		await card.getByTestId('event-pause').click();
+		await expect(card.getByTestId('event-paused')).toBeVisible({ timeout: 10000 });
+		await expect(card.getByTestId('event-when')).toContainText('paused');
+		await expect(card.getByTestId('event-skip')).toHaveCount(0);
+		await expect(card.getByTestId('event-pause')).toHaveCount(0);
+
+		// The pause is server state, not a UI toggle: it survives a full reload.
+		await page.reload();
+		await expect(page.getByTestId('v2-schedule')).toBeVisible({ timeout: 15000 });
+		await expect(card.getByTestId('event-paused')).toBeVisible({ timeout: 10000 });
+
+		// Resume → back to a normal daily card.
+		await card.getByTestId('event-resume').click();
+		await expect(card.getByTestId('event-skip')).toBeVisible({ timeout: 10000 });
+		await expect(card.getByTestId('event-pause')).toBeVisible();
+		await expect(card.getByTestId('event-paused')).toHaveCount(0);
+
+		await card.getByTestId('event-cancel').click();
+		await expect(card).toHaveCount(0, { timeout: 10000 });
+	});
+
 	test('one-time heat ± is staged: Save persists in place, Discard reverts', async ({ page }) => {
 		// Add a one-time heat-to-target tomorrow at 14:00, unique temp 106.25°F.
 		await page.getByTestId('schedule-add').click();

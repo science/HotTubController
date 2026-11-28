@@ -1988,6 +1988,198 @@ class SchedulerServiceTest extends TestCase
         // The only entry is the new HOTTUB job - everything else is gone
         $this->assertStringContainsString('HOTTUB:', $entries[0]);
     }
+
+    // ========== Pause / Resume Tests ==========
+    //
+    // A pause is the indefinite sibling of a skip: a persistent state file that
+    // cron-runner.sh honours on every fire and never consumes.
+
+    /**
+     * @return array{0: SchedulerService, 1: string, 2: string} [scheduler, stateDir, baseDir]
+     */
+    private function makeIsolatedScheduler(): array
+    {
+        $baseDir = sys_get_temp_dir() . '/pause-test-' . uniqid();
+        $jobsDir = $baseDir . '/scheduled-jobs';
+        $stateDir = $baseDir . '/state';
+        mkdir($jobsDir, 0755, true);
+        mkdir($stateDir, 0755, true);
+
+        $scheduler = new SchedulerService(
+            $jobsDir,
+            $this->cronRunnerPath,
+            $this->apiBaseUrl,
+            new MockCrontabAdapter(),
+            null,
+            null,
+            null,
+            $stateDir
+        );
+
+        return [$scheduler, $stateDir, $baseDir];
+    }
+
+    public function testPauseJobCreatesPersistentPauseFile(): void
+    {
+        [$scheduler, $stateDir, $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+
+        $scheduler->pauseJob($result['jobId']);
+
+        $pauseFile = $stateDir . '/pause-' . $result['jobId'] . '.json';
+        $this->assertFileExists($pauseFile);
+        $data = json_decode(file_get_contents($pauseFile), true);
+        $this->assertArrayHasKey('paused_at', $data);
+        $this->assertTrue($scheduler->isPaused($result['jobId']));
+
+        $this->recursiveDeleteDir($baseDir);
+    }
+
+    public function testPauseJobRejectsNonRecurring(): void
+    {
+        [$scheduler, , $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '2030-12-11T06:30:00');
+
+        try {
+            $this->expectException(InvalidArgumentException::class);
+            $this->expectExceptionMessage('recurring');
+            $scheduler->pauseJob($result['jobId']);
+        } finally {
+            $this->recursiveDeleteDir($baseDir);
+        }
+    }
+
+    public function testPauseJobRejectsNonExistentJob(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('not found');
+
+        $this->scheduler->pauseJob('rec-nonexistent');
+    }
+
+    public function testPauseJobRejectsAlreadyPaused(): void
+    {
+        [$scheduler, , $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $scheduler->pauseJob($result['jobId']);
+
+        try {
+            $this->expectException(InvalidArgumentException::class);
+            $this->expectExceptionMessage('already paused');
+            $scheduler->pauseJob($result['jobId']);
+        } finally {
+            $this->recursiveDeleteDir($baseDir);
+        }
+    }
+
+    public function testPauseJobClearsPendingSkip(): void
+    {
+        // A pause supersedes a one-day skip. Leaving the skip behind would make
+        // Resume silently drop the first run after it, if the dates lined up.
+        [$scheduler, $stateDir, $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $scheduler->skipNextOccurrence($result['jobId']);
+
+        $scheduler->pauseJob($result['jobId']);
+
+        $this->assertFalse($scheduler->isSkipped($result['jobId']));
+        $this->assertFileDoesNotExist($stateDir . '/skip-' . $result['jobId'] . '.json');
+
+        $this->recursiveDeleteDir($baseDir);
+    }
+
+    public function testSkipNextOccurrenceRejectsPausedJob(): void
+    {
+        [$scheduler, , $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $scheduler->pauseJob($result['jobId']);
+
+        try {
+            $this->expectException(InvalidArgumentException::class);
+            $this->expectExceptionMessage('paused');
+            $scheduler->skipNextOccurrence($result['jobId']);
+        } finally {
+            $this->recursiveDeleteDir($baseDir);
+        }
+    }
+
+    public function testResumeJobDeletesPauseFile(): void
+    {
+        [$scheduler, $stateDir, $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $scheduler->pauseJob($result['jobId']);
+
+        $scheduler->resumeJob($result['jobId']);
+
+        $this->assertFileDoesNotExist($stateDir . '/pause-' . $result['jobId'] . '.json');
+        $this->assertFalse($scheduler->isPaused($result['jobId']));
+
+        $this->recursiveDeleteDir($baseDir);
+    }
+
+    public function testResumeJobRejectsNotPaused(): void
+    {
+        [$scheduler, , $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+
+        try {
+            $this->expectException(InvalidArgumentException::class);
+            $this->expectExceptionMessage('not paused');
+            $scheduler->resumeJob($result['jobId']);
+        } finally {
+            $this->recursiveDeleteDir($baseDir);
+        }
+    }
+
+    public function testResumeJobRejectsNonExistentJob(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('not found');
+
+        $this->scheduler->resumeJob('rec-nonexistent');
+    }
+
+    public function testListJobsReportsPausedState(): void
+    {
+        [$scheduler, , $baseDir] = $this->makeIsolatedScheduler();
+        $paused = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $active = $scheduler->scheduleJob('heater-off', '08:30', recurring: true);
+        $scheduler->pauseJob($paused['jobId']);
+
+        $byId = [];
+        foreach ($scheduler->listJobs() as $job) {
+            $byId[$job['jobId']] = $job;
+        }
+
+        $this->assertTrue($byId[$paused['jobId']]['paused']);
+        $this->assertArrayHasKey('pausedAt', $byId[$paused['jobId']]);
+        $this->assertFalse($byId[$active['jobId']]['paused']);
+        $this->assertArrayNotHasKey('pausedAt', $byId[$active['jobId']]);
+
+        $this->recursiveDeleteDir($baseDir);
+    }
+
+    public function testListJobsOneOffJobHasNoPausedField(): void
+    {
+        $this->scheduler->scheduleJob('heater-on', '2030-12-11T06:30:00');
+
+        $jobs = $this->scheduler->listJobs();
+
+        $this->assertArrayNotHasKey('paused', $jobs[0]);
+    }
+
+    public function testCancelJobCleansUpPauseFile(): void
+    {
+        [$scheduler, $stateDir, $baseDir] = $this->makeIsolatedScheduler();
+        $result = $scheduler->scheduleJob('heater-on', '06:30', recurring: true);
+        $scheduler->pauseJob($result['jobId']);
+
+        $scheduler->cancelJob($result['jobId']);
+
+        $this->assertFileDoesNotExist($stateDir . '/pause-' . $result['jobId'] . '.json');
+
+        $this->recursiveDeleteDir($baseDir);
+    }
 }
 
 /**

@@ -9,7 +9,7 @@
 	import { api, type TargetTemperatureState, type ScheduledJob } from '$lib/api';
 	import { canControl, canSchedule, canTuneTarget, canConfigure } from '$lib/roles';
 	import { foldScheduledEvents, type LogicalEvent } from '$lib/scheduleUtils';
-	import { skipEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
+	import { skipEvent, pauseEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
 	import {
 		fetchStatus,
 		getHeaterOn,
@@ -141,6 +141,22 @@
 			await reloadJobs();
 		} catch {
 			failToast("Couldn't resume the next run. Try again.");
+		}
+	}
+	async function handlePause(e: LogicalEvent) {
+		try {
+			await pauseEvent(e);
+			await reloadJobs();
+		} catch {
+			failToast("Couldn't pause the event. Try again.");
+		}
+	}
+	async function handleResume(e: LogicalEvent) {
+		try {
+			await api.resumeScheduledJob(e.key);
+			await reloadJobs();
+		} catch {
+			failToast("Couldn't resume the event. Try again.");
 		}
 	}
 	async function handleCancel(e: LogicalEvent) {
@@ -366,6 +382,8 @@
 						onReschedule={handleRescheduleOneOff}
 						onSkip={handleSkip}
 						onUnskip={handleUnskip}
+						onPause={handlePause}
+						onResume={handleResume}
 						onCancel={handleCancel}
 						onClearOverride={handleClearOverride}
 						onMakePermanent={handleMakePermanent}

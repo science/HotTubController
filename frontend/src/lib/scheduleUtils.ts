@@ -177,6 +177,12 @@ export interface LogicalEvent {
 	overridden: boolean;
 	/** The next run is skipped (and not overridden); only "Resume" applies. */
 	skipped: boolean;
+	/**
+	 * Paused indefinitely (and not overridden): nothing runs until resumed. `nextFire`
+	 * is then only the would-be daily slot, kept so the type stays total — the card
+	 * must not present it as a next run.
+	 */
+	paused: boolean;
 	resumeDate?: string;
 	/** Whether the event can be adjusted from Home — recurring events, or a heat-to-target one-off. */
 	adjustable: boolean;
@@ -201,6 +207,7 @@ function oneOffEvent(job: ScheduledJob): LogicalEvent {
 		recurring: false,
 		overridden: false,
 		skipped: false,
+		paused: false,
 		// A heat-to-target one-off can be nudged in place from Home (rescheduleOneOff —
 		// no skip/override needed, since there's no recurrence). Other one-off actions
 		// (e.g. pump) have no time/temp dial there and are edited on the Schedule tab.
@@ -212,6 +219,8 @@ function oneOffEvent(job: ScheduledJob): LogicalEvent {
  * Fold the raw jobs list into logical events for the Home "Next up" zone.
  *
  * - A recurring parent and its override one-off collapse into ONE entry (overridden).
+ * - A paused recurring event (no override) is marked paused and sorts last: it has no
+ *   real next fire. An override beats a pause, because the override one-off still runs.
  * - A skipped recurring event (no override) reports its resume date as the next fire —
  *   derived from the date part, so the backend's "+00:00 on a local date" skip/resume
  *   timestamps can't push it onto the wrong calendar day.
@@ -219,7 +228,7 @@ function oneOffEvent(job: ScheduledJob): LogicalEvent {
  *   place from Home), while other actions are display-only there and edited on the Schedule tab.
  * - An override whose parent has vanished is shown on its own rather than dropped.
  *
- * Sorted ascending by next fire ("which runs next?").
+ * Sorted ascending by next fire ("which runs next?"), paused events last.
  */
 export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()): LogicalEvent[] {
 	const groups = new Map<string, { base?: ScheduledJob; override?: ScheduledJob }>();
@@ -258,6 +267,21 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				recurring: true,
 				overridden: true,
 				skipped: false,
+				paused: false,
+				adjustable: true
+			});
+		} else if (base.paused) {
+			// Checked before skipped: a pause supersedes a one-day skip (the backend drops
+			// the skip when pausing, but don't rely on the list agreeing).
+			events.push({
+				key,
+				job: base,
+				baseJob: base,
+				nextFire: getNextOccurrence(base, now),
+				recurring: true,
+				overridden: false,
+				skipped: false,
+				paused: true,
 				adjustable: true
 			});
 		} else if (base.skipped) {
@@ -272,6 +296,7 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				recurring: true,
 				overridden: false,
 				skipped: true,
+				paused: false,
 				resumeDate: base.resumeDate,
 				adjustable: true
 			});
@@ -284,6 +309,7 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				recurring: true,
 				overridden: false,
 				skipped: false,
+				paused: false,
 				adjustable: true
 			});
 		}
@@ -291,7 +317,10 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 
 	for (const job of standalone) events.push(oneOffEvent(job));
 
-	return events.sort((a, b) => a.nextFire.getTime() - b.nextFire.getTime());
+	// Paused events never run, so they go after everything that will, in daily-slot order.
+	return events.sort(
+		(a, b) => Number(a.paused) - Number(b.paused) || a.nextFire.getTime() - b.nextFire.getTime()
+	);
 }
 
 // ── Shared display/clock helpers (consolidated from Home and EventCard — review F10) ──

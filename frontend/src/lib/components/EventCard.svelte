@@ -33,6 +33,10 @@
 	 *  - `onRescheduleRecurring` (Schedule tab): change the everyday default.
 	 * An overridden ("adjusted") card additionally offers Reset to daily
 	 * (`onClearOverride`) and Make permanent (`onMakePermanent`).
+	 *
+	 * Recurring cards also offer Pause (`onPause`): stop running until resumed. A
+	 * paused card drops its run controls and offers only Resume (`onResume`), plus the
+	 * everyday-default edits that don't make it run.
 	 */
 	interface Props {
 		event: LogicalEvent;
@@ -41,6 +45,8 @@
 		canConfigureCurve?: boolean;
 		onSkip?: (event: LogicalEvent) => void;
 		onUnskip?: (event: LogicalEvent) => void;
+		onPause?: (event: LogicalEvent) => void;
+		onResume?: (event: LogicalEvent) => void;
 		onCancel?: (event: LogicalEvent) => void;
 		onSaveTemp?: (jobId: string, tempF: number) => Promise<void> | void;
 		onReschedule?: (jobId: string, scheduledTime: string, tempF?: number) => Promise<void> | void;
@@ -57,6 +63,8 @@
 		canConfigureCurve = false,
 		onSkip,
 		onUnskip,
+		onPause,
+		onResume,
 		onCancel,
 		onSaveTemp,
 		onReschedule,
@@ -84,7 +92,8 @@
 	);
 
 	// One when-line, no repeats: "Daily · start 6:30 AM · next Tomorrow" for recurring,
-	// "One-time · Tomorrow 3:00 PM" for one-offs. For an adjusted card the clock is the
+	// "One-time · Tomorrow 3:00 PM" for one-offs, "Daily · start 6:30 AM · paused" for a
+	// paused event (its nextFire is only the daily slot — it must not read as a next run). For an adjusted card the clock is the
 	// effective next fire (the daily default lives on the resets-line below).
 	const nextFire = $derived(formatNextFire(event.nextFire));
 	const clockStr = $derived(
@@ -92,7 +101,11 @@
 	);
 	const nextDay = $derived(nextFire.slice(0, nextFire.length - clockStr.length).trim());
 	const whenLine = $derived(
-		event.recurring ? `Daily · ${whenVerb} ${clockStr} · next ${nextDay}` : `One-time · ${nextFire}`
+		!event.recurring
+			? `One-time · ${nextFire}`
+			: event.paused
+				? `Daily · ${whenVerb} ${clockStr} · paused`
+				: `Daily · ${whenVerb} ${clockStr} · next ${nextDay}`
 	);
 
 	// Inline temp editing (the "edit the everyday default" path for cards without
@@ -149,6 +162,7 @@
 		isHeatToTarget &&
 			event.recurring &&
 			!event.skipped &&
+			!event.paused &&
 			(overrideMode || !!onRescheduleRecurring)
 	);
 	const stepperAdjustable = $derived(oneOffAdjustable || recurringAdjustable);
@@ -302,9 +316,11 @@
 	data-testid="event-card"
 	data-key={event.key}
 	data-job-id={event.job.jobId}
-	class="rounded-xl border p-3 {event.skipped
-		? 'border-amber-700/40 bg-amber-900/20'
-		: 'border-slate-700 bg-slate-800/50'}"
+	class="rounded-xl border p-3 {event.paused
+		? 'border-dashed border-slate-600 bg-slate-900/40'
+		: event.skipped
+			? 'border-amber-700/40 bg-amber-900/20'
+			: 'border-slate-700 bg-slate-800/50'}"
 >
 	<div class="flex items-start justify-between gap-3">
 		<div class="min-w-0">
@@ -373,6 +389,10 @@
 				<p class="mt-0.5 text-xs text-orange-300/80" data-testid="event-resets-line">
 					resets to {baseSummary(event)} daily
 				</p>
+			{:else if event.paused}
+				<p class="mt-0.5 text-xs text-slate-400" data-testid="event-pause-state">
+					paused · won't run until resumed
+				</p>
 			{:else if event.skipped}
 				<p class="mt-0.5 text-xs text-amber-300" data-testid="event-skip-state">
 					skips {resumeLabel(event.baseJob.skipDate)} · resumes {resumeLabel(event.resumeDate)}
@@ -385,6 +405,11 @@
 			<span
 				class="shrink-0 rounded-full bg-orange-500/15 px-2 py-0.5 text-xs text-orange-300"
 				data-testid="event-adjusted">adjusted</span
+			>
+		{:else if event.paused}
+			<span
+				class="shrink-0 rounded-full bg-slate-500/20 px-2 py-0.5 text-xs text-slate-300"
+				data-testid="event-paused">paused</span
 			>
 		{:else if event.skipped}
 			<span class="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
@@ -562,6 +587,13 @@
 						class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
 						>Skip next</button
 					>
+					<button
+						type="button"
+						onclick={() => onPause?.(event)}
+						data-testid="event-pause"
+						class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
+						>Pause</button
+					>
 				{/if}
 				<button
 					type="button"
@@ -573,7 +605,15 @@
 			</div>
 		{:else}
 			<div class="mt-3 flex flex-wrap items-center gap-2 text-sm">
-				{#if event.recurring}
+				{#if event.recurring && event.paused}
+					<button
+						type="button"
+						onclick={() => onResume?.(event)}
+						data-testid="event-resume"
+						class="rounded-lg border border-sky-600/50 px-3 py-1 text-sky-300 hover:bg-sky-600/10"
+						>Resume</button
+					>
+				{:else if event.recurring}
 					{#if event.skipped}
 						<button
 							type="button"
@@ -591,6 +631,13 @@
 							>Skip next</button
 						>
 					{/if}
+					<button
+						type="button"
+						onclick={() => onPause?.(event)}
+						data-testid="event-pause"
+						class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
+						>Pause</button
+					>
 				{/if}
 				{#if isHeatToTarget && !followsCurve}
 					<button

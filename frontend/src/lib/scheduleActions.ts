@@ -23,6 +23,16 @@ export async function skipEvent(e: LogicalEvent): Promise<void> {
 }
 
 /**
+ * Pause the event until resumed. An existing override is cleared first — the override
+ * one-off fires regardless of the parent's pause, so leaving it would heat the tub
+ * once more after "pausing". A failed clear aborts the pause.
+ */
+export async function pauseEvent(e: LogicalEvent): Promise<void> {
+	if (e.overridden) await api.clearOverrideNext(e.key);
+	await api.pauseScheduledJob(e.key);
+}
+
+/**
  * Remove the event. An existing override is cleared first — cancelling the parent
  * alone would orphan the override one-off, which would then fire (and render) as a
  * ghost event. A failed clear aborts the removal.

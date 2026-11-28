@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { skipEvent, cancelEvent, makePermanentEvent } from './scheduleActions';
+import { skipEvent, pauseEvent, cancelEvent, makePermanentEvent } from './scheduleActions';
 import { foldScheduledEvents, type LogicalEvent } from './scheduleUtils';
 import { api, type ScheduledJob } from './api';
 
@@ -7,6 +7,7 @@ vi.mock('./api', () => ({
 	api: {
 		clearOverrideNext: vi.fn(),
 		skipScheduledJob: vi.fn(),
+		pauseScheduledJob: vi.fn(),
 		cancelScheduledJob: vi.fn(),
 		rescheduleRecurring: vi.fn()
 	}
@@ -77,6 +78,35 @@ describe('skipEvent', () => {
 		vi.mocked(api.clearOverrideNext).mockRejectedValue(new Error('boom'));
 		await skipEvent(overriddenEvent());
 		expect(api.skipScheduledJob).toHaveBeenCalledWith('rec-1');
+	});
+});
+
+describe('pauseEvent', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.mocked(api.clearOverrideNext).mockResolvedValue(undefined as never);
+		vi.mocked(api.pauseScheduledJob).mockResolvedValue(undefined as never);
+	});
+
+	it('pauses a plain recurring event without touching overrides', async () => {
+		await pauseEvent(plainEvent());
+		expect(api.pauseScheduledJob).toHaveBeenCalledWith('rec-1');
+		expect(api.clearOverrideNext).not.toHaveBeenCalled();
+	});
+
+	it('drops the override before pausing an adjusted event', async () => {
+		await pauseEvent(overriddenEvent());
+		expect(api.clearOverrideNext).toHaveBeenCalledWith('rec-1');
+		expect(api.pauseScheduledJob).toHaveBeenCalledWith('rec-1');
+		expect(callOrder(vi.mocked(api.clearOverrideNext))).toBeLessThan(
+			callOrder(vi.mocked(api.pauseScheduledJob))
+		);
+	});
+
+	it('does not pause when clearing the override fails — the adjusted run would still fire', async () => {
+		vi.mocked(api.clearOverrideNext).mockRejectedValue(new Error('boom'));
+		await expect(pauseEvent(overriddenEvent())).rejects.toThrow('boom');
+		expect(api.pauseScheduledJob).not.toHaveBeenCalled();
 	});
 });
 
