@@ -60,6 +60,9 @@ class Esp32TemperatureService
             'uptime_seconds' => (int) ($data['uptime_seconds'] ?? 0),
             'timestamp' => date('c'),
             'received_at' => time(),
+            // Same field the thin handler stores (the live write path): the interval the
+            // device was told, which the dashboard uses to project the next report.
+            'interval_seconds' => $this->getInterval(),
         ];
 
         // Keep legacy fields for backward compatibility (use first sensor)

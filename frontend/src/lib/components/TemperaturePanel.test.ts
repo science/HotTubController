@@ -2,14 +2,33 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import TemperaturePanel from './TemperaturePanel.svelte';
 import * as api from '$lib/api';
+import { refreshAll, resetDashboardForTests } from '$lib/stores/dashboard.svelte';
 
-// Mock the api module
+// The panel renders from the shared dashboard store, which fetches GET /api/dashboard.
 vi.mock('$lib/api', () => ({
 	api: {
-		getTemperature: vi.fn(),
-		getAllTemperatures: vi.fn()
+		getDashboard: vi.fn()
 	}
 }));
+
+/** A dashboard snapshot carrying the given temperatures section. */
+function snapshot(temperatures: api.AllTemperaturesResponse): api.DashboardResponse {
+	return {
+		generatedAt: '2025-12-11T10:30:00Z',
+		refresh: { afterSeconds: 600, reason: 'budget' },
+		health: {
+			status: 'ok',
+			ifttt_mode: 'stub',
+			equipmentStatus: {
+				heater: { on: false, lastChangedAt: null },
+				pump: { on: false, lastChangedAt: null }
+			}
+		},
+		temperatures,
+		schedule: { jobs: [] },
+		heatTarget: null
+	};
+}
 
 const mockEsp32Data: api.TemperatureData = {
 	water_temp_f: 99.1,
@@ -34,7 +53,8 @@ const mockAllTempsEmpty: api.AllTemperaturesResponse = {
 describe('TemperaturePanel', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		vi.mocked(api.api.getAllTemperatures).mockResolvedValue(mockAllTempsResponse);
+		resetDashboardForTests();
+		vi.mocked(api.api.getDashboard).mockResolvedValue(snapshot(mockAllTempsResponse));
 	});
 
 	describe('rendering', () => {
@@ -83,29 +103,29 @@ describe('TemperaturePanel', () => {
 			});
 		});
 
-		it('calls getAllTemperatures API when refresh clicked', async () => {
+		it('refreshes the whole dashboard, not just temperatures, when clicked', async () => {
 			render(TemperaturePanel);
 
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 			});
 
 			const button = screen.getByRole('button', { name: /refresh/i });
 			await fireEvent.click(button);
 
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(2);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(2);
 			});
 		});
 	});
 
 	describe('loading state', () => {
 		it('shows loading indicator while fetching', async () => {
-			let resolvePromise: (value: api.AllTemperaturesResponse) => void;
-			const promise = new Promise<api.AllTemperaturesResponse>((resolve) => {
+			let resolvePromise: (value: api.DashboardResponse) => void;
+			const promise = new Promise<api.DashboardResponse>((resolve) => {
 				resolvePromise = resolve;
 			});
-			vi.mocked(api.api.getAllTemperatures).mockReturnValue(promise);
+			vi.mocked(api.api.getDashboard).mockReturnValue(promise);
 
 			render(TemperaturePanel);
 
@@ -113,7 +133,7 @@ describe('TemperaturePanel', () => {
 			expect(screen.getByText(/fetching/i)).toBeTruthy();
 
 			// Resolve the promise
-			resolvePromise!(mockAllTempsResponse);
+			resolvePromise!(snapshot(mockAllTempsResponse));
 
 			await waitFor(() => {
 				expect(screen.getByText(/99\.1/)).toBeTruthy();
@@ -123,7 +143,7 @@ describe('TemperaturePanel', () => {
 
 	describe('error state', () => {
 		it('shows error message when API fails', async () => {
-			vi.mocked(api.api.getAllTemperatures).mockRejectedValue(new Error('Network error'));
+			vi.mocked(api.api.getDashboard).mockRejectedValue(new Error('Network error'));
 
 			render(TemperaturePanel);
 
@@ -136,7 +156,7 @@ describe('TemperaturePanel', () => {
 
 	describe('no data state', () => {
 		it('shows message when no ESP32 data is available', async () => {
-			vi.mocked(api.api.getAllTemperatures).mockResolvedValue(mockAllTempsEmpty);
+			vi.mocked(api.api.getDashboard).mockResolvedValue(snapshot(mockAllTempsEmpty));
 
 			render(TemperaturePanel);
 
@@ -152,17 +172,17 @@ describe('TemperaturePanel', () => {
 
 			// Wait for initial load
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 			});
 
-			vi.mocked(api.api.getAllTemperatures).mockClear();
+			vi.mocked(api.api.getDashboard).mockClear();
 
 			// Call the exported function - cast to access exports
 			const panel = component as unknown as { loadTemperature: () => Promise<void> };
 			await panel.loadTemperature();
 
 			// Should have called the API again
-			expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+			expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -246,7 +266,7 @@ describe('TemperaturePanel', () => {
 			render(TemperaturePanel);
 
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 			});
 
 			// Should display API temperature
@@ -259,7 +279,7 @@ describe('TemperaturePanel', () => {
 			render(TemperaturePanel);
 
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 			});
 
 			// Click refresh button
@@ -268,7 +288,7 @@ describe('TemperaturePanel', () => {
 
 			// API should be called again
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(2);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(2);
 			});
 		});
 
@@ -277,7 +297,7 @@ describe('TemperaturePanel', () => {
 
 			// Wait for initial load
 			await waitFor(() => {
-				expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(1);
+				expect(api.api.getDashboard).toHaveBeenCalledTimes(1);
 			});
 
 			// Call exported loadTemperature
@@ -285,7 +305,31 @@ describe('TemperaturePanel', () => {
 			await panel.loadTemperature();
 
 			// Should have called API again
-			expect(api.api.getAllTemperatures).toHaveBeenCalledTimes(2);
+			expect(api.api.getDashboard).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	describe('shared store', () => {
+		it('renders what the store already holds without fetching again', async () => {
+			await refreshAll(); // e.g. the layout's initial refresh
+			vi.mocked(api.api.getDashboard).mockClear();
+
+			render(TemperaturePanel);
+
+			expect(screen.getByText(/99\.1/)).toBeTruthy();
+			expect(api.api.getDashboard).not.toHaveBeenCalled();
+		});
+
+		it('shows a later refresh made elsewhere (the timer, the header button)', async () => {
+			render(TemperaturePanel);
+			await waitFor(() => expect(screen.getByText(/99\.1/)).toBeTruthy());
+
+			vi.mocked(api.api.getDashboard).mockResolvedValue(
+				snapshot({ esp32: { ...mockEsp32Data, water_temp_f: 102.4 } })
+			);
+			await refreshAll();
+
+			await waitFor(() => expect(screen.getByText(/102\.4/)).toBeTruthy());
 		});
 	});
 });

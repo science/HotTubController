@@ -5,6 +5,7 @@
 		getLastUpdated,
 		getIsLoading
 	} from '$lib/stores/equipmentStatus.svelte';
+	import { formatRelativeTime } from '$lib/relativeTime';
 
 	interface Props {
 		onRefresh?: () => void;
@@ -26,18 +27,6 @@
 		return () => clearInterval(interval);
 	});
 
-	function formatRelativeTime(date: Date | null): string {
-		if (!date) return 'Never';
-
-		const seconds = Math.floor((now.getTime() - date.getTime()) / 1000);
-
-		if (seconds < 5) return 'Just now';
-		if (seconds < 60) return `${seconds}s ago`;
-		if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-		if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-		return `${Math.floor(seconds / 86400)}d ago`;
-	}
-
 	async function handleRefresh() {
 		await fetchStatus();
 		onRefresh?.();
@@ -46,7 +35,7 @@
 
 <div class="flex items-center justify-between px-2 py-1 text-xs text-slate-400">
 	<span>
-		Status: <span class="text-slate-300">{formatRelativeTime(lastUpdated)}</span>
+		Status: <span class="text-slate-300">{formatRelativeTime(lastUpdated, now.getTime())}</span>
 	</span>
 	<button
 		type="button"

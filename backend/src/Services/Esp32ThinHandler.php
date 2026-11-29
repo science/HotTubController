@@ -100,6 +100,12 @@ class Esp32ThinHandler
             ];
         }
 
+        // The interval this report's response tells the device to wait. Stored with the
+        // reading so the dashboard can project when the NEXT report lands: the device only
+        // learns a new interval when it reports, so this — not the current heater state —
+        // is what it's running on until then.
+        $interval = $this->getInterval();
+
         // Build record
         $record = [
             'device_id' => $postData['device_id'],
@@ -107,6 +113,7 @@ class Esp32ThinHandler
             'uptime_seconds' => (int) ($postData['uptime_seconds'] ?? 0),
             'timestamp' => date('c'),
             'received_at' => time(),
+            'interval_seconds' => $interval,
         ];
 
         // Legacy compatibility - include first sensor as top-level fields
@@ -127,7 +134,7 @@ class Esp32ThinHandler
         // Build response
         $response = [
             'status' => 'ok',
-            'interval_seconds' => $this->getInterval(),
+            'interval_seconds' => $interval,
             'align_second' => self::DEFAULT_ALIGN_SECOND,
         ];
 

@@ -187,6 +187,9 @@ ESP32_API_KEY=your-api-key
   - `TemperatureController` - Temperature readings from ESP32
   - `Esp32TemperatureController` - Receives temperature data from ESP32
   - `Esp32SensorConfigController` - Sensor role assignment and calibration
+  - `DashboardController` - `GET /api/dashboard`: everything the UI shows in one snapshot
+    (each section is the body of the endpoint it mirrors; one failing section becomes
+    `{error}` without taking the others down), plus `refresh.afterSeconds`
 - **Services**:
   - `EnvLoader` - File-based `.env` configuration loading
   - `CronSchedulingService` - **Centralized cron scheduling with correct timezone handling** (see DRY Principles)
@@ -207,7 +210,12 @@ ESP32_API_KEY=your-api-key
   - `Esp32SensorConfigService` - Manages sensor roles and calibration offsets
   - `Esp32CalibratedTemperatureService` - Applies calibration to raw ESP32 readings
   - `Esp32FirmwareService` - Manages firmware versions for HTTP OTA updates
-  - `Esp32ThinHandler` - Lightweight handler for ESP32 API (bypasses full framework)
+  - `Esp32ThinHandler` - Lightweight handler for ESP32 API (bypasses full framework). Stores
+    each reading with `received_at` and the `interval_seconds` it told the device to use
+  - `RefreshScheduleCalculator` - Picks how long the UI waits before its next dashboard
+    refresh: just after the ESP32's projected next report (last arrival + the interval the
+    device was last *told*), capped at 60 s heating / 600 s idle, and pulled in to 60 s after
+    an imminent scheduled job. The UI is paced by the backend the same way the ESP32 is
 - **Device Control Client**: `IftttClientInterface` is the (now historically-named)
   seam for all hardware actuation. **IFTTT was retired in the 2026-07 cutover** —
   `public/index.php` wires `IotApiClientFactory`, not `IftttClientFactory`:
@@ -260,16 +268,28 @@ the self-healing row.
 - **Styling**: Tailwind CSS v4
 - **API client**: `src/lib/api.ts` - Typed wrapper for all backend endpoints
 - **Auth**: `src/lib/stores/auth.svelte.ts` - Reactive auth state with httpOnly cookie support
+- **Data refresh**: in v2, **all dashboard data comes from `stores/dashboard.svelte.ts`**,
+  which fetches `GET /api/dashboard` and follows the backend's `refresh.afterSeconds`. Its
+  timer only fetches while the page is visible; returning to the page (visibilitychange,
+  back/forward-cache `pageshow`, focus, `online`) fetches at once if a refresh fell due —
+  mobile browsers freeze background timers and don't re-run `onMount` on a resumed tab.
+  Don't add per-component `onMount` fetches or `setInterval` polls for dashboard data;
+  after a mutation call `refreshAll({ source: 'action' })`.
 - **Stores**:
+  - `dashboard.svelte.ts` - Owner of dashboard data (temperatures, jobs, heat-to-target ETA)
+    and refresh timing; hands the health section to the two stores below
   - `auth.svelte.ts` - Authentication state with role-based access
   - `equipmentStatus.svelte.ts` - Equipment on/off state with auto-refresh
   - `heatTargetSettings.svelte.ts` - Global heat-to-target settings from server
 - **Components**:
   - `CompactControlButton.svelte` - Equipment control buttons with active glow state
-  - `EquipmentStatusBar.svelte` - Last update time and manual refresh button
+  - `RefreshIndicator.svelte` - v2 header "Updated N ago" + refresh-all button; tooltip gives
+    the next refresh and why; amber on its own row once refreshes keep failing
+  - `EquipmentStatusBar.svelte` - v1 only: equipment-status age and refresh button
   - `SchedulePanel.svelte` - Scheduled jobs list with auto-refresh
   - `QuickSchedulePanel.svelte` - Quick scheduling UI
-  - `TemperaturePanel.svelte` - Water/ambient temperature display (ESP32 only)
+  - `TemperaturePanel.svelte` - Water/ambient temperature display (ESP32 only), rendered
+    from the dashboard store; its refresh button refreshes everything
   - `SettingsPanel.svelte` - User settings and admin heat-target configuration
   - `SensorConfigPanel.svelte` - ESP32 sensor role/calibration configuration (admin only)
 
@@ -279,6 +299,8 @@ Auth levels (see Authentication & Roles): **public** (none) · **auth** (any val
 **write** (admin/user/basic — `readonly` is blocked) · **admin** (admin only).
 
 - `GET /api/health` - Health check with equipment status and heat-target settings (public)
+- `GET /api/dashboard` - One snapshot for the UI: `health`, `temperatures`, `schedule`,
+  `heatTarget` (null when heat-to-target is off), plus `refresh: {afterSeconds, reason}` (auth)
 - `POST /api/auth/login` - Login (sets httpOnly cookie)
 - `POST /api/auth/logout` - Logout (clears cookie)
 - `GET /api/auth/me` - Get current user info

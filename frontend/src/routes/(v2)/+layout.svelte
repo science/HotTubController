@@ -12,6 +12,8 @@
 		discardAllPendingEdits
 	} from '$lib/stores/pendingEdits.svelte';
 	import UnsavedChangesModal from '$lib/components/UnsavedChangesModal.svelte';
+	import RefreshIndicator from '$lib/components/RefreshIndicator.svelte';
+	import { refreshAll, startAutoRefresh } from '$lib/stores/dashboard.svelte';
 
 	let { children, data } = $props();
 
@@ -41,7 +43,15 @@
 		// session (expired cookie, blocked redirect) send to login.
 		if (!data.user) {
 			goto(`${base}/login`, { replaceState: true });
+			return;
 		}
+		// All dashboard data, on every tab, comes from one store that follows the backend's
+		// refresh schedule and catches up when the page returns to the foreground. An expired
+		// session on a resumed tab goes to login instead of failing silently.
+		const stopAutoRefresh = startAutoRefresh({
+			onUnauthorized: () => goto(`${base}/login`, { replaceState: true })
+		});
+		void refreshAll();
 		// Hard navigations (close tab / reload) can't show our modal — fall back to the
 		// browser's native prompt so an in-flight schedule edit isn't silently lost.
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -51,7 +61,10 @@
 			}
 		};
 		window.addEventListener('beforeunload', onBeforeUnload);
-		return () => window.removeEventListener('beforeunload', onBeforeUnload);
+		return () => {
+			stopAutoRefresh();
+			window.removeEventListener('beforeunload', onBeforeUnload);
+		};
 	});
 
 	async function handleLogout() {
@@ -112,9 +125,12 @@
 </script>
 
 <div class="min-h-screen bg-slate-900 text-slate-100 flex flex-col">
-	<header class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
-		<h1 class="text-lg font-bold tracking-wide">Hot Tub</h1>
+	<!-- flex-wrap: when refreshes are failing, the indicator takes its own full-width row
+	     under the title (see RefreshIndicator) instead of crowding Owner/Logout. -->
+	<header class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 border-b border-slate-800">
+		<h1 class="mr-auto text-lg font-bold tracking-wide">Hot Tub</h1>
 		{#if data.user}
+			<RefreshIndicator />
 			<div class="flex items-center gap-3 text-sm">
 				<span class="text-slate-400" data-testid="role-label">{friendlyRoleName(role)}</span>
 				<button onclick={handleLogout} class="text-slate-500 hover:text-slate-300 underline">

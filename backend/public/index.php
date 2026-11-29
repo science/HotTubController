@@ -15,6 +15,7 @@ use HotTub\Controllers\Esp32SensorConfigController;
 use HotTub\Controllers\TargetTemperatureController;
 use HotTub\Controllers\HeatTargetSettingsController;
 use HotTub\Controllers\HeatingCharacteristicsController;
+use HotTub\Controllers\DashboardController;
 use HotTub\Services\HeatingCharacteristicsService;
 use HotTub\Services\Esp32TemperatureService;
 use HotTub\Services\Esp32SensorConfigService;
@@ -36,6 +37,7 @@ use HotTub\Services\CrontabAdapter;
 use HotTub\Services\CrontabBackupService;
 use HotTub\Services\HealthchecksClientFactory;
 use HotTub\Services\RequestLogger;
+use HotTub\Services\RefreshScheduleCalculator;
 use HotTub\Middleware\AuthMiddleware;
 use HotTub\Middleware\CorsMiddleware;
 use HotTub\Routing\Router;
@@ -255,38 +257,33 @@ $requireWrite = fn() => $authMiddleware->requireWrite($headers, $cookies);
 // Configure routes
 $router = new Router();
 
+// /api/health and /api/dashboard share one builder so the two can't drift apart.
+$healthResponse = fn() => buildHealthResponse(
+    $equipmentController,
+    $blindsController,
+    $heatTargetSettingsService,
+    $stallEventFile,
+    $targetTemperatureService,
+    $authMiddleware,
+    $headers,
+    $cookies
+);
+
+// One snapshot of everything the dashboard shows, plus when to ask again (see
+// DashboardController / RefreshScheduleCalculator).
+$dashboardController = new DashboardController(
+    health: $healthResponse,
+    temperatures: fn() => $temperatureController->getAll(),
+    schedule: fn() => $scheduleController->list(),
+    heatTarget: fn() => $targetTemperatureController->status(),
+    heatTargetEnabled: fn() => $heatTargetSettingsService->isEnabled(),
+    reportTiming: fn() => $esp32TemperatureService->getLatest(),
+    calculator: new RefreshScheduleCalculator(),
+);
+
 // Public routes
-$router->get('/api/health', function() use ($equipmentController, $blindsController, $heatTargetSettingsService, $stallEventFile, $targetTemperatureService, $authMiddleware, $headers, $cookies) {
-    $response = $equipmentController->health();
-    $response['body']['blindsEnabled'] = $blindsController->isEnabled();
-    $response['body']['heatTargetSettings'] = [
-        'enabled' => $heatTargetSettingsService->isEnabled(),
-        'target_temp_f' => $heatTargetSettingsService->getTargetTempF(),
-        'timezone' => $heatTargetSettingsService->getTimezone(),
-        'schedule_mode' => $heatTargetSettingsService->getScheduleMode(),
-        'stall_grace_period_minutes' => $heatTargetSettingsService->getStallGracePeriodMinutes(),
-        'stall_timeout_minutes' => $heatTargetSettingsService->getStallTimeoutMinutes(),
-        'dynamic_mode' => $heatTargetSettingsService->isDynamicMode(),
-        'calibration_points' => $heatTargetSettingsService->getCalibrationPoints(),
-    ];
-    // The card's live "what would the curve pick right now" projection. /api/health is
-    // public, and this carries an outdoor-air reading plus a sensor-offline signal —
-    // telemetry the rest of the API keeps behind auth — so it's attached only for a
-    // recognised caller. A soft check: authenticate() returns null instead of an error
-    // envelope, so anonymous callers still get a normal health response.
-    if ($authMiddleware->authenticate($headers, $cookies) !== null) {
-        $response['body']['heatTargetSettings']['dynamic_preview'] =
-            $targetTemperatureService->previewDynamicTarget();
-    }
-    // Include last stall event if it exists
-    if (file_exists($stallEventFile)) {
-        $stallData = json_decode(file_get_contents($stallEventFile), true);
-        if (is_array($stallData)) {
-            $response['body']['lastStallEvent'] = $stallData;
-        }
-    }
-    return $response;
-});
+$router->get('/api/health', $healthResponse);
+$router->get('/api/dashboard', fn() => $dashboardController->get(), $requireAuth);
 
 // Auth routes
 $router->post('/api/auth/login', fn() => handleLogin($authController, $config, $cookieHelper));
@@ -421,6 +418,52 @@ $requestLogger->log(
     username: $loggedUsername,
     error: $errorMsg
 );
+
+/**
+ * GET /api/health body: equipment status, feature flags, heat-target settings and the
+ * last stall event. Public, but the dynamic-target preview is attached only for an
+ * authenticated caller.
+ */
+function buildHealthResponse(
+    EquipmentController $equipmentController,
+    BlindsController $blindsController,
+    HeatTargetSettingsService $heatTargetSettingsService,
+    string $stallEventFile,
+    TargetTemperatureService $targetTemperatureService,
+    AuthMiddleware $authMiddleware,
+    array $headers,
+    array $cookies
+): array {
+    $response = $equipmentController->health();
+    $response['body']['blindsEnabled'] = $blindsController->isEnabled();
+    $response['body']['heatTargetSettings'] = [
+        'enabled' => $heatTargetSettingsService->isEnabled(),
+        'target_temp_f' => $heatTargetSettingsService->getTargetTempF(),
+        'timezone' => $heatTargetSettingsService->getTimezone(),
+        'schedule_mode' => $heatTargetSettingsService->getScheduleMode(),
+        'stall_grace_period_minutes' => $heatTargetSettingsService->getStallGracePeriodMinutes(),
+        'stall_timeout_minutes' => $heatTargetSettingsService->getStallTimeoutMinutes(),
+        'dynamic_mode' => $heatTargetSettingsService->isDynamicMode(),
+        'calibration_points' => $heatTargetSettingsService->getCalibrationPoints(),
+    ];
+    // The card's live "what would the curve pick right now" projection. /api/health is
+    // public, and this carries an outdoor-air reading plus a sensor-offline signal —
+    // telemetry the rest of the API keeps behind auth — so it's attached only for a
+    // recognised caller. A soft check: authenticate() returns null instead of an error
+    // envelope, so anonymous callers still get a normal health response.
+    if ($authMiddleware->authenticate($headers, $cookies) !== null) {
+        $response['body']['heatTargetSettings']['dynamic_preview'] =
+            $targetTemperatureService->previewDynamicTarget();
+    }
+    // Include last stall event if it exists
+    if (file_exists($stallEventFile)) {
+        $stallData = json_decode(file_get_contents($stallEventFile), true);
+        if (is_array($stallData)) {
+            $response['body']['lastStallEvent'] = $stallData;
+        }
+    }
+    return $response;
+}
 
 // Auth route handlers
 function handleLogin(AuthController $controller, array $config, CookieHelper $cookieHelper): array

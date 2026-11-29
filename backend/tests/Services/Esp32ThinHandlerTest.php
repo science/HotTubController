@@ -410,6 +410,29 @@ class Esp32ThinHandlerTest extends TestCase
         $this->assertEquals(60, $result['body']['interval_seconds']);
     }
 
+    /**
+     * The dashboard projects when the next report will land from the last arrival plus
+     * the interval the device was TOLD — which lags the heater state by one report — so
+     * the stored record must carry exactly the interval returned in the response.
+     */
+    public function testStoresTheIntervalReturnedToTheDevice(): void
+    {
+        file_put_contents($this->tempEquipmentStatusFile, json_encode([
+            'heater' => ['on' => true, 'lastChangedAt' => date('c')],
+            'pump' => ['on' => true, 'lastChangedAt' => date('c')],
+        ]));
+
+        $result = $this->handler->handle(
+            ['device_id' => 'esp32-01', 'sensors' => [['address' => '28-abc', 'temp_c' => 38.0]]],
+            'test-api-key-12345'
+        );
+
+        $stored = json_decode(file_get_contents($this->tempStorageFile), true);
+        $this->assertSame(60, $stored['interval_seconds']);
+        $this->assertSame($result['body']['interval_seconds'], $stored['interval_seconds']);
+        $this->assertIsInt($stored['received_at']);
+    }
+
     public function testReturns300SecondIntervalWhenHeaterIsOff(): void
     {
         // Set heater to off

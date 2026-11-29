@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { api, type ScheduledJob } from '$lib/api';
+	import { api } from '$lib/api';
 	import { canSchedule, canConfigure } from '$lib/roles';
 	import { foldScheduledEvents, getTimezoneOffset, type LogicalEvent } from '$lib/scheduleUtils';
 	import { skipEvent, pauseEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
-	import { fetchStatus } from '$lib/stores/equipmentStatus.svelte';
+	import { refreshAll, getScheduledJobs, getScheduleError } from '$lib/stores/dashboard.svelte';
 	import {
 		getTargetTempF,
 		getScheduleMode,
@@ -17,26 +16,21 @@
 	const allowed = $derived(canSchedule(data.user?.role));
 	const owner = $derived(canConfigure(data.user?.role));
 
-	let jobs = $state<ScheduledJob[]>([]);
+	// Jobs come from the shared dashboard store (loaded by the layout, refreshed on the
+	// backend's schedule). `error` is this page's own action failures; a failed schedule
+	// section of the snapshot shows when there is none.
+	const jobs = $derived(getScheduledJobs());
 	let error = $state<string | null>(null);
+	const shownError = $derived(error ?? getScheduleError());
 
 	// Logical events, "which runs next?" first — a recurring event appears once, and a
 	// recurring parent + its override one-off fold into ONE adjusted card.
 	const events = $derived(foldScheduledEvents(jobs));
 
-	async function loadJobs() {
-		try {
-			const response = await api.listScheduledJobs();
-			jobs = response.jobs;
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to load schedule';
-		}
+	// After a change, re-fetch the whole snapshot so every tab agrees.
+	function loadJobs() {
+		return refreshAll({ source: 'action' });
 	}
-
-	onMount(() => {
-		fetchStatus(); // hydrate heat-target settings (target default, timezone, mode)
-		loadJobs();
-	});
 
 	async function handleSkip(e: LogicalEvent) {
 		try {
@@ -94,12 +88,8 @@
 		}
 	}
 	async function handleSaveTemp(jobId: string, tempF: number) {
-		const updated = await api.updateScheduledJobTemp(jobId, tempF);
-		jobs = jobs.map((j) =>
-			j.jobId === jobId
-				? { ...j, params: { ...j.params, target_temp_f: updated.params?.target_temp_f ?? tempF } }
-				: j
-		);
+		await api.updateScheduledJobTemp(jobId, tempF);
+		await loadJobs();
 	}
 	// Quick ± adjust of a one-off heat-to-target (time and/or temp), moved in place.
 	async function handleReschedule(jobId: string, scheduledTime: string, tempF?: number) {
@@ -194,7 +184,7 @@
 	{#if !allowed}
 		<p class="text-sm text-slate-500">Scheduling isn't available for your role.</p>
 	{:else}
-		{#if error}<p class="text-sm text-red-400">{error}</p>{/if}
+		{#if shownError}<p class="text-sm text-red-400">{shownError}</p>{/if}
 
 		{#if showAdd}
 			<div

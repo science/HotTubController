@@ -1,17 +1,19 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { base } from '$app/paths';
 	import CompactControlButton from '$lib/components/CompactControlButton.svelte';
-	import EquipmentStatusBar from '$lib/components/EquipmentStatusBar.svelte';
 	import TemperaturePanel from '$lib/components/TemperaturePanel.svelte';
 	import EventCard from '$lib/components/EventCard.svelte';
-	import { api, type TargetTemperatureState, type ScheduledJob } from '$lib/api';
+	import { api } from '$lib/api';
 	import { canControl, canSchedule, canTuneTarget, canConfigure } from '$lib/roles';
 	import { foldScheduledEvents, type LogicalEvent } from '$lib/scheduleUtils';
 	import { skipEvent, pauseEvent, cancelEvent, makePermanentEvent } from '$lib/scheduleActions';
 	import {
-		fetchStatus,
+		refreshAll,
+		getScheduledJobs,
+		getHeatTargetEta
+	} from '$lib/stores/dashboard.svelte';
+	import {
 		getHeaterOn,
 		getPumpOn,
 		getBlindsEnabled,
@@ -52,14 +54,10 @@
 	);
 	let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
-	// Re-fetch the projected ETA so the "ready by" line reflects the dialed target.
-	// computeProjectedEta() reads the saved default, which persistDefaultTargetTemp just wrote.
+	// Re-fetch so the "ready by" line reflects the dialed target: the projected ETA reads
+	// the saved default, which persistDefaultTargetTemp just wrote.
 	function refreshEta() {
-		if (!getTargetTempEnabled()) return;
-		api
-			.getTargetTempStatus()
-			.then((s) => (heatTargetEta = s))
-			.catch(() => {});
+		return refreshAll({ source: 'action' });
 	}
 
 	// Nudge the target: update locally at once (label/ETA/handleHeatOn all read the store),
@@ -90,18 +88,13 @@
 	// as the Schedule tab). Display is for everyone; the adjust controls are
 	// User/Owner only. Here a recurring Save means "override just the next run"
 	// (onOverrideNext); the daily default changes only via Make permanent.
-	let scheduledJobs = $state<ScheduledJob[]>([]);
-	const events = $derived(foldScheduledEvents(scheduledJobs));
+	const events = $derived(foldScheduledEvents(getScheduledJobs()));
 	const canSched = $derived(canSchedule(data.user?.role));
 	const canConfigureCurve = $derived(canConfigure(data.user?.role));
 
-	async function reloadJobs() {
-		try {
-			const r = await api.listScheduledJobs();
-			scheduledJobs = r.jobs;
-		} catch {
-			/* keep the last list */
-		}
+	// After a change, re-fetch the whole snapshot (the store keeps the last list on failure).
+	function reloadJobs() {
+		return refreshAll({ source: 'action' });
 	}
 
 	function failToast(message: string) {
@@ -185,8 +178,9 @@
 	let stallBannerDismissed = $state(false);
 	let lastStallEvent = $derived(stallBannerDismissed ? null : getLastStallEvent());
 
-	// Estimated time to reach the heat-to-target temperature (projected or active).
-	let heatTargetEta = $state<TargetTemperatureState | null>(null);
+	// Estimated time to reach the heat-to-target temperature (projected or active). It
+	// arrives with every dashboard refresh — about once a minute while heating.
+	let heatTargetEta = $derived(getTargetTempEnabled() ? getHeatTargetEta() : null);
 	let etaDisplay = $derived.by(() => {
 		if (!heatTargetEta?.eta) return null;
 		const eta = heatTargetEta.eta;
@@ -200,32 +194,6 @@
 		};
 	});
 
-	onMount(() => {
-		fetchStatus();
-		reloadJobs();
-	});
-
-	// Poll heat-to-target status while target mode is enabled. Reading heaterOn makes the
-	// effect re-fire on heater changes so the ETA flips between projected and active.
-	$effect(() => {
-		const _heaterState = heaterOn; // tracked dependency
-		if (!getTargetTempEnabled()) {
-			heatTargetEta = null;
-			return;
-		}
-		api
-			.getTargetTempStatus()
-			.then((s) => (heatTargetEta = s))
-			.catch(() => {});
-		const interval = setInterval(() => {
-			api
-				.getTargetTempStatus()
-				.then((s) => (heatTargetEta = s))
-				.catch(() => {});
-		}, 60_000);
-		return () => clearInterval(interval);
-	});
-
 	async function handleAction(
 		action: () => Promise<unknown>,
 		successMsg: string,
@@ -234,7 +202,10 @@
 		try {
 			await action();
 			status = { message: successMsg, type: 'success' };
-			onSuccess?.();
+			onSuccess?.(); // optimistic, so the button lights at once
+			// Then confirm against the server. The snapshot also carries the new refresh
+			// schedule — heater on means about once a minute from here.
+			void refreshAll({ source: 'action' });
 		} catch (e) {
 			if (e instanceof Error && e.message === 'Unauthorized') {
 				goto(`${base}/login`);
@@ -389,9 +360,6 @@
 			</div>
 		</section>
 	{/if}
-
-	<!-- Equipment status -->
-	<EquipmentStatusBar />
 
 	<!-- Stall warning -->
 	{#if lastStallEvent}

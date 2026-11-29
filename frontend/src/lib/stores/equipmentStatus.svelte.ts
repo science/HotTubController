@@ -30,20 +30,24 @@ export async function fetchStatus(): Promise<void> {
 	error = null;
 
 	try {
-		const response = await api.getHealth();
-
-		if (response.equipmentStatus) {
-			updateFromResponse(response.equipmentStatus);
-		}
-		// Update blinds feature flag from health response
-		blindsEnabled = response.blindsEnabled ?? false;
-		// Initialize heat-target settings from health response
-		initHeatTargetSettings(response);
+		applyHealthResponse(await api.getHealth());
 	} catch (e) {
 		error = e instanceof Error ? e.message : 'Failed to fetch status';
 	} finally {
 		isLoading = false;
 	}
+}
+
+/**
+ * Apply a /api/health body (fetched directly, or as the dashboard snapshot's `health`
+ * section): equipment state, the blinds flag, and the shared heat-target settings.
+ */
+export function applyHealthResponse(response: HealthResponse): void {
+	if (response.equipmentStatus) {
+		updateFromResponse(response.equipmentStatus);
+	}
+	blindsEnabled = response.blindsEnabled ?? false;
+	initHeatTargetSettings(response);
 }
 
 /**

@@ -1,46 +1,42 @@
 <script lang="ts">
-	import { api, type AllTemperaturesResponse } from '$lib/api';
 	import { RefreshCw, Thermometer, ThermometerSun, Cpu } from 'lucide-svelte';
 	import { onMount } from 'svelte';
+	import {
+		refreshAll,
+		getTemperatures,
+		getTemperatureError,
+		getLastError,
+		getLastRefreshedAt,
+		isRefreshing
+	} from '$lib/stores/dashboard.svelte';
 
-	// Export loadTemperature for parent components to trigger refresh
+	// Temperatures come from the shared dashboard store, which refreshes on the backend's
+	// schedule and on return to the page. This panel's button refreshes EVERYTHING — a
+	// temperature on screen next to a stale heater state is the incoherence this replaced.
+	//
+	// Exported for v1, which calls it after heater-off (refreshTempOnHeaterOff).
 	export { loadTemperature };
-
-	let allTemps = $state<AllTemperaturesResponse | null>(null);
-	let loading = $state(true);
-	let error = $state<string | null>(null);
-	let refreshing = $state(false);
-
-	async function loadTemperature() {
-		loading = true;
-		error = null;
-
-		try {
-			const data = await api.getAllTemperatures();
-			allTemps = data;
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to load temperature';
-		} finally {
-			loading = false;
-		}
+	function loadTemperature(): Promise<void> {
+		return refreshAll({ source: 'manual' });
 	}
 
-	async function handleRefresh() {
-		error = null;
-		refreshing = true;
+	let allTemps = $derived(getTemperatures());
+	let refreshing = $derived(isRefreshing());
+	let loaded = $derived(getLastRefreshedAt() !== null);
+	// With nothing on screen, any failure explains the empty panel. With data on screen,
+	// only a temperature-specific failure is shown here; a general refresh failure is the
+	// header indicator's job.
+	let blockingError = $derived(getTemperatureError() ?? getLastError());
+	let sectionError = $derived(getTemperatureError());
 
-		try {
-			const data = await api.getAllTemperatures();
-			allTemps = data;
-		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to refresh';
-		} finally {
-			refreshing = false;
-		}
+	function handleRefresh() {
+		void refreshAll({ source: 'manual' });
 	}
 
 	onMount(() => {
-		loadTemperature();
+		// v2's layout loads the store; v1 has no layout loader, so bootstrap if empty.
+		// (Children mount before their layout, so in v2 the layout's refresh joins this one.)
+		if (!loaded && !refreshing) void refreshAll();
 	});
 
 	function formatTimestamp(timestamp: number | string): string {
@@ -79,12 +75,12 @@
 		<h3 class="text-sm font-medium text-slate-400">Temperature</h3>
 	</div>
 
-	{#if loading && !allTemps}
-		<div class="text-slate-400 text-sm py-2">Fetching temperature...</div>
-	{:else if error && !allTemps}
+	{#if !allTemps && blockingError}
 		<div class="text-amber-400 text-sm py-2">
-			{error}
+			{blockingError}
 		</div>
+	{:else if !allTemps && !loaded}
+		<div class="text-slate-400 text-sm py-2">Fetching temperature...</div>
 	{:else if !hasData}
 		<div class="text-slate-500 text-sm py-2">
 			No temperature data available.
@@ -114,7 +110,7 @@
 						<button
 							type="button"
 							data-testid="esp32-refresh"
-							aria-label="Refresh ESP32 temperature"
+							aria-label="Refresh all data"
 							onclick={handleRefresh}
 							disabled={refreshing}
 							class="p-1 {isStale ? 'text-amber-400 hover:text-amber-300' : 'text-green-400 hover:text-green-300'} transition-colors rounded disabled:opacity-50"
@@ -146,7 +142,7 @@
 			</div>
 		</div>
 
-		{#if error}
+		{#if sectionError}
 			<div class="text-red-400 text-xs mt-1">Failed to refresh</div>
 		{/if}
 	{/if}

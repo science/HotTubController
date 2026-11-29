@@ -189,6 +189,30 @@ export interface TargetTemperatureState {
 	};
 }
 
+/** A dashboard section the server couldn't build; the other sections still arrive. */
+export interface DashboardSectionError {
+	error: string;
+}
+
+/**
+ * GET /api/dashboard — everything the dashboard shows in one snapshot. Each section is
+ * the body of the endpoint it mirrors. `refresh` is the backend's instruction for when to
+ * ask again: aligned just after the ESP32's next projected report, within 1 min while
+ * heating / 10 min idle, and pulled in by an imminent scheduled event.
+ */
+export interface DashboardResponse {
+	generatedAt: string;
+	refresh: {
+		afterSeconds: number;
+		reason: 'esp32_aligned' | 'budget' | 'scheduled_event';
+	};
+	health: HealthResponse | DashboardSectionError;
+	temperatures: AllTemperaturesResponse | DashboardSectionError;
+	schedule: ScheduleListResponse | DashboardSectionError;
+	/** Null when heat-to-target mode is off. */
+	heatTarget: TargetTemperatureState | DashboardSectionError | null;
+}
+
 export interface HeatingSession {
 	heater_on_at: string;
 	heater_off_at: string;
@@ -339,6 +363,7 @@ async function put<T>(endpoint: string, data: object): Promise<T> {
 export const api = {
 	// Health/status endpoint
 	getHealth: () => get<HealthResponse>('/api/health'),
+	getDashboard: () => get<DashboardResponse>('/api/dashboard'),
 
 	heaterOn: () => post('/api/equipment/heater/on'),
 	heaterOff: () => post('/api/equipment/heater/off'),
