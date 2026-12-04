@@ -239,6 +239,43 @@ class ScheduleController
     }
 
     /**
+     * POST /api/schedule/{id}/run-once - Let a paused job run at its next scheduled
+     * time, then stay paused. The inverse of a skip.
+     *
+     * @return array{status: int, body: array}
+     */
+    public function runOnce(string $jobId): array
+    {
+        try {
+            $token = $this->scheduler->runOnceWhilePaused($jobId);
+            return ['status' => 200, 'body' => [
+                'success' => true,
+                'message' => 'Job will run once, then stay paused',
+                'runOnceAt' => $token['run_at'],
+            ]];
+        } catch (InvalidArgumentException $e) {
+            return ['status' => 400, 'body' => ['error' => $e->getMessage()]];
+        } catch (\Exception $e) {
+            // Includes a missing crontab entry: refuse rather than guess the run's date.
+            return ['status' => 500, 'body' => ['error' => 'Failed to set job to run once: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * DELETE /api/schedule/{id}/run-once - Withdraw a pending run-once; stays paused.
+     *
+     * @return array{status: int, body: array}
+     */
+    public function cancelRunOnce(string $jobId): array
+    {
+        return $this->pauseStateChange(
+            fn() => $this->scheduler->cancelRunOnce($jobId),
+            'Run once cancelled',
+            'cancel run once for'
+        );
+    }
+
+    /**
      * @param callable(): void $change
      * @return array{status: int, body: array}
      */

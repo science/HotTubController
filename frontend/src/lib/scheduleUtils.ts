@@ -183,6 +183,11 @@ export interface LogicalEvent {
 	 * must not present it as a next run.
 	 */
 	paused: boolean;
+	/**
+	 * Paused, but its next scheduled run goes ahead once (then it stays paused).
+	 * `nextFire` is then that run, as the backend computed it — a real next run.
+	 */
+	runOnce: boolean;
 	resumeDate?: string;
 	/** Whether the event can be adjusted from Home — recurring events, or a heat-to-target one-off. */
 	adjustable: boolean;
@@ -208,6 +213,7 @@ function oneOffEvent(job: ScheduledJob): LogicalEvent {
 		overridden: false,
 		skipped: false,
 		paused: false,
+		runOnce: false,
 		// A heat-to-target one-off can be nudged in place from Home (rescheduleOneOff —
 		// no skip/override needed, since there's no recurrence). Other one-off actions
 		// (e.g. pump) have no time/temp dial there and are edited on the Schedule tab.
@@ -227,6 +233,9 @@ function oneOffEvent(job: ScheduledJob): LogicalEvent {
  * - Standalone one-offs pass through; a heat-to-target one-off stays adjustable (moved in
  *   place from Home), while other actions are display-only there and edited on the Schedule tab.
  * - An override whose parent has vanished is shown on its own rather than dropped.
+ *
+ * - A paused event set to run once keeps `paused` but takes the backend's `runOnceAt` as
+ *   its next fire, and sorts with the events that will run.
  *
  * Sorted ascending by next fire ("which runs next?"), paused events last.
  */
@@ -268,20 +277,25 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				overridden: true,
 				skipped: false,
 				paused: false,
+				runOnce: false,
 				adjustable: true
 			});
 		} else if (base.paused) {
 			// Checked before skipped: a pause supersedes a one-day skip (the backend drops
 			// the skip when pausing, but don't rely on the list agreeing).
+			// A run-once's time comes from the backend, which reads the real cron (a
+			// ready-by job fires at its wake-up) — never re-derived from the daily clock.
+			const runOnce = !!base.runOnce && !!base.runOnceAt;
 			events.push({
 				key,
 				job: base,
 				baseJob: base,
-				nextFire: getNextOccurrence(base, now),
+				nextFire: runOnce ? new Date(base.runOnceAt!) : getNextOccurrence(base, now),
 				recurring: true,
 				overridden: false,
 				skipped: false,
 				paused: true,
+				runOnce,
 				adjustable: true
 			});
 		} else if (base.skipped) {
@@ -297,6 +311,7 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				overridden: false,
 				skipped: true,
 				paused: false,
+				runOnce: false,
 				resumeDate: base.resumeDate,
 				adjustable: true
 			});
@@ -310,6 +325,7 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 				overridden: false,
 				skipped: false,
 				paused: false,
+				runOnce: false,
 				adjustable: true
 			});
 		}
@@ -317,10 +333,10 @@ export function foldScheduledEvents(jobs: ScheduledJob[], now: Date = new Date()
 
 	for (const job of standalone) events.push(oneOffEvent(job));
 
-	// Paused events never run, so they go after everything that will, in daily-slot order.
-	return events.sort(
-		(a, b) => Number(a.paused) - Number(b.paused) || a.nextFire.getTime() - b.nextFire.getTime()
-	);
+	// Paused events never run, so they go after everything that will, in daily-slot order —
+	// unless set to run once, which is a real next run and sorts by it.
+	const idle = (e: LogicalEvent): number => Number(e.paused && !e.runOnce);
+	return events.sort((a, b) => idle(a) - idle(b) || a.nextFire.getTime() - b.nextFire.getTime());
 }
 
 // ── Shared display/clock helpers (consolidated from Home and EventCard — review F10) ──

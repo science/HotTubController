@@ -210,6 +210,19 @@ class RefreshScheduleCalculatorTest extends TestCase
         $this->assertSame([], $times);
     }
 
+    public function testPausedJobSetToRunOnceFiresAtItsRunOnceTime(): void
+    {
+        // It is paused, but its one run is real: the refresh should follow it.
+        $times = RefreshScheduleCalculator::fireTimesFromJobs(
+            [['jobId' => 'rec-4', 'recurring' => true, 'paused' => true,
+              'runOnce' => true, 'runOnceAt' => '2026-12-04T07:00:00-08:00',
+              'scheduledTime' => '07:00', 'timezone' => 'America/Los_Angeles']],
+            self::NOW
+        );
+
+        $this->assertSame([(new \DateTimeImmutable('2026-12-04T07:00:00-08:00'))->getTimestamp()], $times);
+    }
+
     public function testUnparseableJobTimesAreIgnored(): void
     {
         $times = RefreshScheduleCalculator::fireTimesFromJobs(

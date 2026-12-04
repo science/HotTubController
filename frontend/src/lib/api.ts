@@ -32,6 +32,13 @@ export interface ScheduledJob {
 	/** Recurring only: paused indefinitely — the cron fires but does nothing until resumed. */
 	paused?: boolean;
 	pausedAt?: string;
+	/**
+	 * Recurring + paused only: the next scheduled run goes ahead once, then the job stays
+	 * paused. `runOnceAt` is when that run lands as the person sees it (the ready-by time
+	 * for a ready-by job), computed by the backend from the real cron entry.
+	 */
+	runOnce?: boolean;
+	runOnceAt?: string;
 }
 
 export interface ScheduleListResponse {
@@ -398,6 +405,9 @@ export const api = {
 	// Pause a recurring job until resumed (unlike skip, which covers one run).
 	pauseScheduledJob: (jobId: string) => post(`/api/schedule/${jobId}/pause`),
 	resumeScheduledJob: (jobId: string) => del(`/api/schedule/${jobId}/pause`),
+	// While paused: let the next scheduled run go ahead, then stay paused (inverse of skip).
+	runOnceScheduledJob: (jobId: string) => post(`/api/schedule/${jobId}/run-once`),
+	cancelRunOnceScheduledJob: (jobId: string) => del(`/api/schedule/${jobId}/run-once`),
 	// "Adjust just the next run" of a recurring job: skip it + a mode-aware one-off
 	// override at the new HH:MM time/temp. clearOverrideNext undoes back to the default.
 	overrideNextOccurrence: (jobId: string, scheduledTime: string, target_temp_f: number) =>

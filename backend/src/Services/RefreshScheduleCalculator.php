@@ -83,7 +83,8 @@ final class RefreshScheduleCalculator
      * One-off jobs carry an ISO instant. Recurring jobs carry only a wall clock — "HH:MM"
      * in their IANA `timezone` (DST-safe), or the legacy "HH:MM±HH:MM" / bare "HH:MM"
      * (server timezone) — so they yield today's and tomorrow's occurrence: today's may
-     * have fired moments ago and still want its follow-up refresh. Paused jobs never fire.
+     * have fired moments ago and still want its follow-up refresh. Paused jobs never fire,
+     * except at the one run a run-once lets through (`runOnceAt`).
      * Anything unparseable is skipped; a missed refresh hint is never worth an error.
      *
      * @param array<int, array<string, mixed>> $jobs
@@ -102,6 +103,10 @@ final class RefreshScheduleCalculator
                     continue;
                 }
                 if (!empty($job['paused'])) {
+                    // Paused jobs never fire — except the one run they're set to let through.
+                    if (!empty($job['runOnce']) && !empty($job['runOnceAt'])) {
+                        $times[] = (new \DateTimeImmutable((string) $job['runOnceAt']))->getTimestamp();
+                    }
                     continue;
                 }
                 if (!preg_match('/^(\d{2}):(\d{2})(?::\d{2})?([+-]\d{2}:\d{2}|Z)?$/', $scheduled, $m)) {

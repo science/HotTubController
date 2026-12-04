@@ -61,6 +61,22 @@
 			error = err instanceof Error ? err.message : 'Failed to resume';
 		}
 	}
+	async function handleRunOnce(e: LogicalEvent) {
+		try {
+			await api.runOnceScheduledJob(e.key);
+			await loadJobs();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to set run once';
+		}
+	}
+	async function handleCancelRunOnce(e: LogicalEvent) {
+		try {
+			await api.cancelRunOnceScheduledJob(e.key);
+			await loadJobs();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to cancel run once';
+		}
+	}
 	async function handleCancel(e: LogicalEvent) {
 		try {
 			await cancelEvent(e);
@@ -323,6 +339,8 @@
 						onUnskip={handleUnskip}
 						onPause={handlePause}
 						onResume={handleResume}
+						onRunOnce={handleRunOnce}
+						onCancelRunOnce={handleCancelRunOnce}
 						onCancel={handleCancel}
 						onSaveTemp={handleSaveTemp}
 						onReschedule={handleReschedule}

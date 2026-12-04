@@ -172,27 +172,13 @@ class DtdtService
             $wakeup = $wakeup->modify('-1 day');
         }
 
-        // The ready-by that wake-up serves: the first ready-by wall clock after it.
-        $timezone = $job['timezone'] ?? $job['params']['timezone'] ?? null;
-        if ($timezone !== null) {
-            $displayTz = new \DateTimeZone($timezone);
-        } elseif (preg_match('/^\d{2}:\d{2}([+-]\d{2}:\d{2})$/', $readyByTime, $m)) {
-            $displayTz = new \DateTimeZone($m[1]); // legacy frozen offset
-        } else {
-            $displayTz = $systemTz;
-        }
-        [$readyHour, $readyMinute] = array_map('intval', explode(':', substr($readyByTime, 0, 5)));
-        $wakeup = $wakeup->setTimezone($displayTz);
-        $readyBy = $wakeup->setTime($readyHour, $readyMinute);
-        if ($readyBy <= $wakeup) {
-            $readyBy = $readyBy->modify('+1 day');
-        }
-
-        if ($nowInstant >= $readyBy) {
+        // The ready-by that wake-up serves, in the job's own timezone.
+        $readyBy = $this->schedulerService->readyByServedBy($job, $wakeup);
+        if ($readyBy === null || $nowInstant >= $readyBy) {
             return null;
         }
 
-        return ['wakeup' => $wakeup, 'ready_by' => $readyBy];
+        return ['wakeup' => $wakeup->setTimezone($readyBy->getTimezone()), 'ready_by' => $readyBy];
     }
 
     /**

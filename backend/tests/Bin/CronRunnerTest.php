@@ -300,6 +300,144 @@ class CronRunnerTest extends TestCase
         $this->assertFileExists($this->testDir . '/storage/scheduled-jobs/rec-paused123.json');
     }
 
+    // ========== Run-once Tests ==========
+    //
+    // A run-once token lets ONE fire of a paused job through: the inverse of a skip.
+    // It is dated by the server-local date of the fire it is meant for, and compared
+    // with `date +%Y-%m-%d` — the same clock the shell uses, so derive it the same way.
+
+    private function serverDate(string $modify = 'today'): string
+    {
+        return trim((string) shell_exec(sprintf('date -d %s +%%Y-%%m-%%d', escapeshellarg($modify))));
+    }
+
+    /**
+     * @return array{0: string, 1: string} [pause file, run-once file]
+     */
+    private function pausedJobWithRunOnce(string $jobId, ?string $runDate): array
+    {
+        $this->createEnvFile(['APP_ENV' => 'testing', 'CRON_JWT' => 'test-jwt-token']);
+        $this->createJobFile($jobId, [
+            'jobId' => $jobId,
+            'endpoint' => '/api/maintenance/dtdt-wakeup',
+            'apiBaseUrl' => 'http://localhost:8080',
+            'recurring' => true,
+        ]);
+
+        $pauseFile = $this->testDir . '/storage/state/pause-' . $jobId . '.json';
+        file_put_contents($pauseFile, json_encode(['paused_at' => date('c')]));
+
+        $runOnceFile = $this->testDir . '/storage/state/run-once-' . $jobId . '.json';
+        if ($runDate !== null) {
+            file_put_contents($runOnceFile, json_encode([
+                'run_date' => $runDate,
+                'fire_at' => date('c'),
+                'run_at' => date('c'),
+                'created_at' => date('c'),
+            ], JSON_PRETTY_PRINT));
+        }
+
+        return [$pauseFile, $runOnceFile];
+    }
+
+    private function runJob(string $jobId): void
+    {
+        exec(sprintf('bash %s %s 2>&1', escapeshellarg($this->scriptPath), escapeshellarg($jobId)));
+    }
+
+    public function testPausedJobRunsOnceOnTheTokensDateAndStaysPaused(): void
+    {
+        [$pauseFile, $runOnceFile] = $this->pausedJobWithRunOnce('rec-runonce01', $this->serverDate());
+
+        $this->runJob('rec-runonce01');
+
+        $log = $this->getLogContents();
+        $this->assertStringContainsString('RUN ONCE', $log);
+        $this->assertStringContainsString('Calling API', $log, 'The one run must reach the API');
+        $this->assertFileDoesNotExist($runOnceFile, 'The token is used up by the run');
+        $this->assertFileExists($pauseFile, 'The job stays paused after its one run');
+    }
+
+    public function testStaleRunOnceIsDiscardedAndTheJobStaysPaused(): void
+    {
+        // A token for a day that has passed (the fire it was for never happened):
+        // fail toward the paused default, as a stale skip fails toward running.
+        [$pauseFile, $runOnceFile] = $this->pausedJobWithRunOnce('rec-runonce02', $this->serverDate('yesterday'));
+
+        $this->runJob('rec-runonce02');
+
+        $log = $this->getLogContents();
+        $this->assertStringContainsString('RUN ONCE EXPIRED', $log);
+        $this->assertStringContainsString('PAUSED', $log);
+        $this->assertStringNotContainsString('Calling API', $log);
+        $this->assertFileDoesNotExist($runOnceFile, 'A stale token is consumed so it cannot linger');
+        $this->assertFileExists($pauseFile);
+    }
+
+    public function testFutureRunOnceIsLeftForItsDay(): void
+    {
+        // Set just after today's nominal fire minute, the token is dated tomorrow — but
+        // the host's cron starts up to ~40 s late, so today's fire can still be running.
+        // It must neither run nor eat tomorrow's token.
+        [$pauseFile, $runOnceFile] = $this->pausedJobWithRunOnce('rec-runonce03', $this->serverDate('tomorrow'));
+
+        $this->runJob('rec-runonce03');
+
+        $log = $this->getLogContents();
+        $this->assertStringContainsString('PAUSED', $log);
+        $this->assertStringNotContainsString('Calling API', $log);
+        $this->assertFileExists($runOnceFile, "Tomorrow's token must survive today's fire");
+        $this->assertFileExists($pauseFile);
+    }
+
+    public function testUnreadableRunOnceIsDiscardedAndTheJobStaysPaused(): void
+    {
+        [$pauseFile, $runOnceFile] = $this->pausedJobWithRunOnce('rec-runonce04', null);
+        file_put_contents($runOnceFile, 'not json');
+
+        $this->runJob('rec-runonce04');
+
+        $log = $this->getLogContents();
+        $this->assertStringNotContainsString('Calling API', $log);
+        $this->assertFileDoesNotExist($runOnceFile);
+        $this->assertFileExists($pauseFile);
+    }
+
+    public function testMalformedRunDateIsDiscardedNotKeptAsFuture(): void
+    {
+        // "zzz" sorts after any date; without a format check it would never be consumed.
+        [$pauseFile, $runOnceFile] = $this->pausedJobWithRunOnce('rec-runonce06', 'zzz');
+
+        $this->runJob('rec-runonce06');
+
+        $this->assertStringNotContainsString('Calling API', $this->getLogContents());
+        $this->assertFileDoesNotExist($runOnceFile);
+        $this->assertFileExists($pauseFile);
+    }
+
+    public function testRunOnceTokenWithoutAPauseIsIgnored(): void
+    {
+        // An active job runs every day regardless; the token is only read inside the
+        // pause check.
+        $this->createEnvFile(['APP_ENV' => 'testing', 'CRON_JWT' => 'test-jwt-token']);
+        $this->createJobFile('rec-runonce05', [
+            'jobId' => 'rec-runonce05',
+            'endpoint' => '/api/equipment/heater/on',
+            'apiBaseUrl' => 'http://localhost:8080',
+            'recurring' => true,
+        ]);
+        file_put_contents(
+            $this->testDir . '/storage/state/run-once-rec-runonce05.json',
+            json_encode(['run_date' => $this->serverDate()])
+        );
+
+        $this->runJob('rec-runonce05');
+
+        $log = $this->getLogContents();
+        $this->assertStringNotContainsString('RUN ONCE', $log);
+        $this->assertStringContainsString('Calling API', $log);
+    }
+
     public function testOneOffJobIgnoresPauseFile(): void
     {
         $this->createEnvFile([

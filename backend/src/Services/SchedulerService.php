@@ -32,6 +32,12 @@ class SchedulerService
     /** Default grace period for health checks (30 minutes) */
     private const HEALTHCHECK_GRACE_SECONDS = 1800;
 
+    /**
+     * How long past its fire time a run-once token still counts as pending. The host's
+     * cron starts up to ~40 s late; anything well beyond that was never consumed.
+     */
+    private const RUN_ONCE_STALE_GRACE_SECONDS = 600;
+
     private string $apiBaseUrl;
     private string $stateDir;
     private TimeConverter $timeConverter;
@@ -362,6 +368,14 @@ class SchedulerService
                         $job['pausedAt'] = $pauseData['paused_at'];
                     }
 
+                    // A run-once token only means something on a paused job:
+                    // cron-runner.sh looks for it inside its pause check.
+                    $runOnce = $pauseData !== null ? $this->getRunOnceData($jobId) : null;
+                    $job['runOnce'] = $runOnce !== null;
+                    if ($runOnce !== null) {
+                        $job['runOnceAt'] = $runOnce['run_at'];
+                    }
+
                     $isSkipped = $this->isSkipped($jobId);
                     $job['skipped'] = $isSkipped;
 
@@ -592,6 +606,9 @@ class SchedulerService
         if (file_exists($skipFile)) {
             unlink($skipFile);
         }
+
+        // Only possible if one was left behind by hand; a fresh pause starts clean.
+        $this->deleteRunOnceToken($jobId);
     }
 
     /**
@@ -610,6 +627,9 @@ class SchedulerService
         }
 
         unlink($this->pauseFilePath($jobId));
+        // A resumed job runs every day; a leftover run-once would only resurface,
+        // misleadingly, if the job were paused again.
+        $this->deleteRunOnceToken($jobId);
     }
 
     /**
@@ -640,6 +660,228 @@ class SchedulerService
     private function pauseFilePath(string $jobId): string
     {
         return $this->stateDir . '/pause-' . $jobId . '.json';
+    }
+
+    /**
+     * Let a paused recurring job run at its next scheduled time, then stay paused.
+     *
+     * The inverse of a skip. Writes a dated token, state/run-once-{id}.json, that
+     * cron-runner.sh checks inside its pause check: on the fire whose server-local date
+     * equals run_date it consumes the token and runs normally. The pause file is never
+     * touched, so the following day the job is paused again with nothing to undo.
+     *
+     * The token is dated by the cron's actual next fire, read from the crontab in the
+     * system timezone — the clock cron-runner.sh compares against. The job's displayed
+     * scheduledTime is the wrong source twice over: it is in the household's timezone,
+     * not the server's, and for a ready-by job it is the ready-by time, while the cron
+     * fires at the earlier wake-up.
+     *
+     * @param int|null $now Unix time to evaluate at (defaults to the real clock)
+     * @return array{run_date: string, fire_at: string, run_at: string, created_at: string}
+     *         run_at is the time the person sees: the ready-by time for a ready-by job,
+     *         otherwise the fire time
+     * @throws InvalidArgumentException If job not found, not recurring, not paused, or already set
+     * @throws \RuntimeException If the job has no daily crontab entry to date the run by
+     */
+    public function runOnceWhilePaused(string $jobId, ?int $now = null): array
+    {
+        $jobData = $this->getJob($jobId);
+        if ($jobData === null) {
+            throw new InvalidArgumentException('Job not found: ' . $jobId);
+        }
+
+        if (!($jobData['recurring'] ?? false)) {
+            throw new InvalidArgumentException('Can only run once for recurring jobs');
+        }
+
+        if (!$this->isPaused($jobId)) {
+            throw new InvalidArgumentException('Job is not paused; run once only applies to a paused job');
+        }
+
+        if ($this->getRunOnceData($jobId, $now) !== null) {
+            throw new InvalidArgumentException('Job is already set to run once');
+        }
+
+        $token = $this->buildRunOnceToken($jobId, $jobData, $now);
+        file_put_contents($this->runOnceFilePath($jobId), json_encode($token, JSON_PRETTY_PRINT));
+
+        return $token;
+    }
+
+    /**
+     * Withdraw a pending run-once. The job stays paused.
+     *
+     * @throws InvalidArgumentException If job not found or no run-once is set
+     */
+    public function cancelRunOnce(string $jobId): void
+    {
+        if ($this->getJob($jobId) === null) {
+            throw new InvalidArgumentException('Job not found: ' . $jobId);
+        }
+
+        if (!file_exists($this->runOnceFilePath($jobId))) {
+            throw new InvalidArgumentException('Job is not set to run once');
+        }
+
+        $this->deleteRunOnceToken($jobId);
+    }
+
+    /**
+     * The pending run-once token, or null when there is none or it is stale.
+     *
+     * Stale means its fire time passed more than RUN_ONCE_STALE_GRACE_SECONDS ago and
+     * cron-runner.sh never consumed it (the server was down, say). Such a token can
+     * no longer run anything — the runner will discard it on the next fire — so it is
+     * not reported as pending. The grace covers the host's cron starting late.
+     *
+     * @return array{run_date: string, fire_at: string, run_at: string, created_at?: string}|null
+     */
+    public function getRunOnceData(string $jobId, ?int $now = null): ?array
+    {
+        $file = $this->runOnceFilePath($jobId);
+        if (!file_exists($file)) {
+            return null;
+        }
+
+        $data = json_decode((string) file_get_contents($file), true);
+        if (!is_array($data) || !isset($data['run_date'], $data['fire_at'], $data['run_at'])) {
+            return null;
+        }
+
+        try {
+            $fireAt = (new \DateTimeImmutable((string) $data['fire_at']))->getTimestamp();
+        } catch (\Exception) {
+            return null;
+        }
+
+        if ($fireAt + self::RUN_ONCE_STALE_GRACE_SECONDS < ($now ?? time())) {
+            return null;
+        }
+
+        return $data;
+    }
+
+    /**
+     * The next time a daily job's cron fires, strictly after $now, in the SYSTEM
+     * timezone (where cron runs). Read from the crontab entry — for a ready-by job
+     * this is the wake-up.
+     *
+     * @param int|null $now Unix time to evaluate at (defaults to the real clock)
+     * @return \DateTimeImmutable|null Null if the job has no daily crontab entry
+     */
+    public function nextDailyFire(string $jobId, ?int $now = null): ?\DateTimeImmutable
+    {
+        $clock = $this->getDailyFireClock($jobId);
+        if ($clock === null) {
+            return null;
+        }
+
+        $nowInstant = new \DateTimeImmutable('@' . ($now ?? time()));
+        $systemTz = new \DateTimeZone(TimeConverter::getSystemTimezone());
+        $fire = $nowInstant->setTimezone($systemTz)->setTime($clock['hour'], $clock['minute']);
+        if ($fire <= $nowInstant) {
+            $fire = $fire->modify('+1 day');
+        }
+
+        return $fire;
+    }
+
+    /**
+     * The ready-by instant that a given wake-up of a ready-by job serves: the first
+     * ready-by wall clock after it, in the job's own timezone (ready for display).
+     * Handles a wake-up the evening before a just-after-midnight ready-by.
+     *
+     * @param array $jobData A job's stored data
+     * @return \DateTimeImmutable|null Null if the job is not a ready-by job
+     */
+    public function readyByServedBy(array $jobData, \DateTimeImmutable $wakeup): ?\DateTimeImmutable
+    {
+        $readyByTime = $jobData['params']['ready_by_time'] ?? null;
+        if ($readyByTime === null) {
+            return null;
+        }
+
+        $timezone = $jobData['timezone'] ?? $jobData['params']['timezone'] ?? null;
+        if ($timezone !== null) {
+            $displayTz = new \DateTimeZone($timezone);
+        } elseif (preg_match('/^\d{2}:\d{2}([+-]\d{2}:\d{2})$/', $readyByTime, $m)) {
+            $displayTz = new \DateTimeZone($m[1]); // legacy frozen offset
+        } else {
+            $displayTz = new \DateTimeZone(TimeConverter::getSystemTimezone());
+        }
+
+        [$readyHour, $readyMinute] = array_map('intval', explode(':', substr($readyByTime, 0, 5)));
+        $localWakeup = $wakeup->setTimezone($displayTz);
+        $readyBy = $localWakeup->setTime($readyHour, $readyMinute);
+        if ($readyBy <= $localWakeup) {
+            $readyBy = $readyBy->modify('+1 day');
+        }
+
+        return $readyBy;
+    }
+
+    /**
+     * @return array{run_date: string, fire_at: string, run_at: string, created_at: string}
+     * @throws \RuntimeException If the job has no daily crontab entry
+     */
+    private function buildRunOnceToken(string $jobId, array $jobData, ?int $now): array
+    {
+        $fire = $this->nextDailyFire($jobId, $now);
+        if ($fire === null) {
+            throw new \RuntimeException(
+                "Can't find this event's daily cron entry, so its next run time is unknown"
+            );
+        }
+
+        $runAt = $this->readyByServedBy($jobData, $fire) ?? $fire;
+
+        return [
+            // Server-local date: what cron-runner.sh compares with `date +%Y-%m-%d`.
+            'run_date' => $fire->format('Y-m-d'),
+            'fire_at' => $fire->format(\DateTime::ATOM),
+            'run_at' => $runAt->format(\DateTime::ATOM),
+            'created_at' => (new \DateTime())->format(\DateTime::ATOM),
+        ];
+    }
+
+    /**
+     * After a paused job's cron moves, re-date its pending run-once to the new next
+     * fire, so "run at the next scheduled time" keeps meaning the new schedule. A token
+     * left on the old date would be discarded by the runner and the run silently lost.
+     */
+    private function redateRunOnceToken(string $jobId, array $jobData): void
+    {
+        if (!file_exists($this->runOnceFilePath($jobId))) {
+            return;
+        }
+
+        if (!$this->isPaused($jobId) || $this->getRunOnceData($jobId) === null) {
+            $this->deleteRunOnceToken($jobId);
+            return;
+        }
+
+        try {
+            $token = $this->buildRunOnceToken($jobId, $jobData, null);
+        } catch (\RuntimeException) {
+            // No entry to date it by: drop it (stay paused) rather than fail a
+            // reschedule whose crontab change has already been made.
+            $this->deleteRunOnceToken($jobId);
+            return;
+        }
+        file_put_contents($this->runOnceFilePath($jobId), json_encode($token, JSON_PRETTY_PRINT));
+    }
+
+    private function deleteRunOnceToken(string $jobId): void
+    {
+        $file = $this->runOnceFilePath($jobId);
+        if (file_exists($file)) {
+            unlink($file);
+        }
+    }
+
+    private function runOnceFilePath(string $jobId): string
+    {
+        return $this->stateDir . '/run-once-' . $jobId . '.json';
     }
 
     /**
@@ -954,6 +1196,9 @@ class SchedulerService
 
         file_put_contents($jobFile, json_encode($jobData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
+        // The cron just moved; a pending run-once must follow it.
+        $this->redateRunOnceToken($jobId, $jobData);
+
         return $jobData;
     }
 
@@ -996,6 +1241,8 @@ class SchedulerService
         if (file_exists($this->pauseFilePath($jobId))) {
             unlink($this->pauseFilePath($jobId));
         }
+
+        $this->deleteRunOnceToken($jobId);
     }
 
     /**

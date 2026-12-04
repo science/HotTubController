@@ -481,6 +481,77 @@ class ScheduleControllerTest extends TestCase
         $this->assertArrayHasKey('error', $response['body']);
     }
 
+    // ========== Run-once Tests ==========
+
+    public function testRunOnceReturns200ForAPausedJob(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+
+        $response = $this->controller->runOnce($jobId);
+
+        $this->assertEquals(200, $response['status']);
+        $this->assertTrue($response['body']['success']);
+        $this->assertArrayHasKey('runOnceAt', $response['body']);
+        $this->assertNotNull($this->scheduler->getRunOnceData($jobId));
+    }
+
+    public function testRunOnceReturns400WhenNotPaused(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+
+        $response = $this->controller->runOnce($jobId);
+
+        $this->assertEquals(400, $response['status']);
+        $this->assertArrayHasKey('error', $response['body']);
+    }
+
+    public function testRunOnceReturns400WhenAlreadySet(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+        $this->controller->runOnce($jobId);
+
+        $response = $this->controller->runOnce($jobId);
+
+        $this->assertEquals(400, $response['status']);
+    }
+
+    public function testCancelRunOnceReturns200AndKeepsThePause(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+        $this->controller->runOnce($jobId);
+
+        $response = $this->controller->cancelRunOnce($jobId);
+
+        $this->assertEquals(200, $response['status']);
+        $this->assertNull($this->scheduler->getRunOnceData($jobId));
+        $this->assertTrue($this->scheduler->isPaused($jobId));
+    }
+
+    public function testCancelRunOnceReturns400WhenNoneSet(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+
+        $response = $this->controller->cancelRunOnce($jobId);
+
+        $this->assertEquals(400, $response['status']);
+    }
+
+    public function testListShowsRunOnce(): void
+    {
+        $jobId = $this->createRecurringHeaterOn();
+        $this->controller->pause($jobId);
+        $this->controller->runOnce($jobId);
+
+        $jobs = $this->controller->list()['body']['jobs'];
+
+        $this->assertTrue($jobs[0]['runOnce']);
+        $this->assertArrayHasKey('runOnceAt', $jobs[0]);
+    }
+
     public function testListShowsPausedJob(): void
     {
         $jobId = $this->createRecurringHeaterOn();

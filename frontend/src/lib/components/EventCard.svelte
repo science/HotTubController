@@ -35,8 +35,10 @@
 	 * (`onClearOverride`) and Make permanent (`onMakePermanent`).
 	 *
 	 * Recurring cards also offer Pause (`onPause`): stop running until resumed. A
-	 * paused card drops its run controls and offers only Resume (`onResume`), plus the
-	 * everyday-default edits that don't make it run.
+	 * paused card drops its run controls and offers Resume (`onResume`) and Run once
+	 * (`onRunOnce`: the next scheduled run goes ahead, then it stays paused — the inverse
+	 * of Skip; withdrawn with `onCancelRunOnce`), plus the everyday-default edits that
+	 * don't make it run.
 	 */
 	interface Props {
 		event: LogicalEvent;
@@ -49,6 +51,8 @@
 		 *  which the card shows inline — too long and too important for a toast. */
 		onPause?: (event: LogicalEvent) => Promise<void> | void;
 		onResume?: (event: LogicalEvent) => void;
+		onRunOnce?: (event: LogicalEvent) => void;
+		onCancelRunOnce?: (event: LogicalEvent) => void;
 		onCancel?: (event: LogicalEvent) => void;
 		onSaveTemp?: (jobId: string, tempF: number) => Promise<void> | void;
 		onReschedule?: (jobId: string, scheduledTime: string, tempF?: number) => Promise<void> | void;
@@ -67,6 +71,8 @@
 		onUnskip,
 		onPause,
 		onResume,
+		onRunOnce,
+		onCancelRunOnce,
 		onCancel,
 		onSaveTemp,
 		onReschedule,
@@ -95,7 +101,8 @@
 
 	// One when-line, no repeats: "Daily · start 6:30 AM · next Tomorrow" for recurring,
 	// "One-time · Tomorrow 3:00 PM" for one-offs, "Daily · start 6:30 AM · paused" for a
-	// paused event (its nextFire is only the daily slot — it must not read as a next run). For an adjusted card the clock is the
+	// paused event (its nextFire is only the daily slot — it must not read as a next run;
+	// a run-once's actual run goes on the state line below). For an adjusted card the clock is the
 	// effective next fire (the daily default lives on the resets-line below).
 	const nextFire = $derived(formatNextFire(event.nextFire));
 	const clockStr = $derived(
@@ -407,6 +414,10 @@
 				<p class="mt-0.5 text-xs text-orange-300/80" data-testid="event-resets-line">
 					resets to {baseSummary(event)} daily
 				</p>
+			{:else if event.paused && event.runOnce}
+				<p class="mt-0.5 text-xs text-sky-300" data-testid="event-pause-state">
+					runs once {nextFire}, then stays paused
+				</p>
 			{:else if event.paused}
 				<p class="mt-0.5 text-xs text-slate-400" data-testid="event-pause-state">
 					paused · won't run until resumed
@@ -632,6 +643,24 @@
 						class="rounded-lg border border-sky-600/50 px-3 py-1 text-sky-300 hover:bg-sky-600/10"
 						>Resume</button
 					>
+					{#if event.runOnce}
+						<button
+							type="button"
+							onclick={() => onCancelRunOnce?.(event)}
+							data-testid="event-cancel-run-once"
+							class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
+							>Cancel run once</button
+						>
+					{:else}
+						<button
+							type="button"
+							onclick={() => onRunOnce?.(event)}
+							data-testid="event-run-once"
+							title="Run at the next scheduled time, then stay paused"
+							class="rounded-lg border border-slate-600 px-3 py-1 text-slate-300 hover:bg-slate-700"
+							>Run once</button
+						>
+					{/if}
 				{:else if event.recurring}
 					{#if event.skipped}
 						<button

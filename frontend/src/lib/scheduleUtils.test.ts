@@ -367,6 +367,38 @@ describe('scheduleUtils', () => {
 			expect(events.map((e) => e.key)).toEqual(['job-later', 'rec-1']);
 		});
 
+		it('a paused event is not set to run once unless the backend says so', () => {
+			expect(foldScheduledEvents([recurring({ paused: true })], now)[0].runOnce).toBe(false);
+		});
+
+		it('a paused event set to run once takes its next fire from runOnceAt', () => {
+			// The backend computes runOnceAt from the real cron (wake-up → ready-by), so the
+			// client must not re-derive it from the daily clock.
+			const runOnceAt = '2026-06-26T06:55:00-07:00';
+			const e = foldScheduledEvents([recurring({ paused: true, runOnce: true, runOnceAt })], now)[0];
+			expect(e.paused).toBe(true);
+			expect(e.runOnce).toBe(true);
+			expect(e.nextFire.getTime()).toBe(new Date(runOnceAt).getTime());
+		});
+
+		it('sorts a paused event set to run once among the events that will run', () => {
+			const laterOneOff: ScheduledJob = {
+				jobId: 'job-later',
+				action: 'pump-run',
+				scheduledTime: '2026-07-10T21:00:00-07:00',
+				createdAt: '2026-06-25T00:00:00Z',
+				recurring: false
+			};
+			const events = foldScheduledEvents(
+				[
+					laterOneOff,
+					recurring({ paused: true, runOnce: true, runOnceAt: '2026-06-26T06:55:00-07:00' })
+				],
+				now
+			);
+			expect(events.map((e) => e.key)).toEqual(['rec-1', 'job-later']);
+		});
+
 		it('treats an override whose parent is missing as a standalone entry', () => {
 			const events = foldScheduledEvents([overrideOneOff()], now);
 			expect(events).toHaveLength(1);

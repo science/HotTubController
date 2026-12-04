@@ -336,6 +336,9 @@ $router->delete('/api/schedule/{id}/skip', fn($params) => $scheduleController->u
 // Pause a recurring job indefinitely (POST) / resume it (DELETE).
 $router->post('/api/schedule/{id}/pause', fn($params) => $scheduleController->pause($params['id']), $requireWrite);
 $router->delete('/api/schedule/{id}/pause', fn($params) => $scheduleController->resume($params['id']), $requireWrite);
+// While paused: run at the next scheduled time only, then stay paused (POST) / withdraw that (DELETE).
+$router->post('/api/schedule/{id}/run-once', fn($params) => $scheduleController->runOnce($params['id']), $requireWrite);
+$router->delete('/api/schedule/{id}/run-once', fn($params) => $scheduleController->cancelRunOnce($params['id']), $requireWrite);
 // "Adjust just the next run": skip the recurring + a mode-aware one-off override (POST);
 // undo back to the daily default (DELETE).
 $router->post('/api/schedule/{id}/override-next', fn($params) => handleScheduleOverrideNext($scheduleController, $params['id']), $requireWrite);

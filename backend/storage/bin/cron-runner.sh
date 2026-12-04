@@ -79,10 +79,42 @@ fi
 # file it is NEVER consumed here — only the API's resume
 # (DELETE /api/schedule/{id}/pause) or cancelling the job
 # removes it. The crontab entry and job file stay in place.
+#
+# A run-once file lets ONE fire of a paused job through — the
+# inverse of a skip (POST /api/schedule/{id}/run-once). Its
+# run_date is the server-local date of the fire it is meant for:
+#   - run_date == today: consume it and run normally. The pause
+#     file stays, so tomorrow the job is paused again.
+#   - run_date <  today (or unreadable): it missed its fire.
+#     Consume it and stay paused — fail toward the paused default.
+#   - run_date >  today: it's for a later fire (set just after
+#     today's nominal minute, while this late-starting cron was
+#     still pending). Leave it alone and stay paused.
 # ============================================================
 if [ "$IS_RECURRING" = "true" ]; then
     PAUSE_FILE="$STORAGE_DIR/state/pause-${JOB_ID}.json"
-    if [ -f "$PAUSE_FILE" ]; then
+    RUN_ONCE_FILE="$STORAGE_DIR/state/run-once-${JOB_ID}.json"
+    RUN_ONCE_NOW="false"
+    if [ -f "$PAUSE_FILE" ] && [ -f "$RUN_ONCE_FILE" ]; then
+        RUN_DATE=$(grep -o '"run_date"[[:space:]]*:[[:space:]]*"[^"]*"' "$RUN_ONCE_FILE" 2>/dev/null \
+            | sed 's/.*"\([^"]*\)"/\1/' || true)
+        TODAY=$(date '+%Y-%m-%d')
+
+        # Only a well-formed date can be "later" — garbage must not sit there forever.
+        if [[ "$RUN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [[ "$RUN_DATE" > "$TODAY" ]]; then
+            log "RUN ONCE PENDING: Run date ($RUN_DATE) is after today ($TODAY), leaving it for that day"
+        else
+            rm -f "$RUN_ONCE_FILE"
+            if [ "$RUN_DATE" = "$TODAY" ]; then
+                RUN_ONCE_NOW="true"
+                log "RUN ONCE: Job is paused but set to run once today ($RUN_DATE); executing, then staying paused"
+            else
+                log "RUN ONCE EXPIRED: Run date (${RUN_DATE:-unreadable}) is before today ($TODAY), staying paused"
+            fi
+        fi
+    fi
+
+    if [ -f "$PAUSE_FILE" ] && [ "$RUN_ONCE_NOW" != "true" ]; then
         log "PAUSED: Job is paused until resumed, not executing"
         # Still ping healthcheck (cron IS firing, the pause is intentional)
         HEALTHCHECK_PING_URL=$(grep -o '"healthcheckPingUrl"[[:space:]]*:[[:space:]]*"[^"]*"' \

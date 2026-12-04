@@ -89,6 +89,47 @@ describe('API Client', () => {
 		});
 	});
 
+	describe('run once', () => {
+		it('runOnceScheduledJob POSTs to the run-once endpoint', async () => {
+			const mockFetch = vi.fn().mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ success: true, runOnceAt: '2026-12-04T07:00:00-08:00' })
+			});
+			vi.stubGlobal('fetch', mockFetch);
+
+			await api.runOnceScheduledJob('rec-1');
+
+			expect(mockFetch.mock.calls[0][0]).toContain('/api/schedule/rec-1/run-once');
+			expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+		});
+
+		it('cancelRunOnceScheduledJob DELETEs the run-once', async () => {
+			const mockFetch = vi.fn().mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ success: true })
+			});
+			vi.stubGlobal('fetch', mockFetch);
+
+			await api.cancelRunOnceScheduledJob('rec-1');
+
+			expect(mockFetch.mock.calls[0][0]).toContain('/api/schedule/rec-1/run-once');
+			expect(mockFetch.mock.calls[0][1].method).toBe('DELETE');
+		});
+
+		it("surfaces the server's refusal", async () => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn().mockResolvedValue({
+					ok: false,
+					status: 400,
+					json: () => Promise.resolve({ error: 'Job is not paused; run once only applies to a paused job' })
+				})
+			);
+
+			await expect(api.runOnceScheduledJob('rec-1')).rejects.toThrow('Job is not paused');
+		});
+	});
+
 	describe('target temperature', () => {
 		it('heatToTarget calls correct endpoint with target temperature', async () => {
 			const mockFetch = vi.fn().mockResolvedValue({

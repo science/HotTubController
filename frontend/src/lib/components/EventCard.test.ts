@@ -319,6 +319,62 @@ describe('EventCard pause / resume', () => {
 		await waitFor(() => expect(screen.queryByTestId('event-pause-error')).toBeNull());
 	});
 
+	it('a paused card offers Run once next to Resume and reports the event', async () => {
+		const onRunOnce = vi.fn();
+		const event = pausedEvent();
+		render(EventCard, {
+			props: { event, canAdjust: true, onRescheduleRecurring: vi.fn(), onResume: vi.fn(), onRunOnce }
+		});
+
+		expect(screen.getByTestId('event-resume')).toBeTruthy();
+		expect(screen.queryByTestId('event-cancel-run-once')).toBeNull();
+		await fireEvent.click(screen.getByTestId('event-run-once'));
+		expect(onRunOnce).toHaveBeenCalledWith(event);
+	});
+
+	it('a card set to run once says when, and offers to cancel it instead', async () => {
+		const onCancelRunOnce = vi.fn();
+		const runOnceAt = new Date(Date.now() + 86_400_000).toISOString();
+		const event = pausedEvent({ runOnce: true, runOnceAt });
+		render(EventCard, {
+			props: {
+				event,
+				canAdjust: true,
+				onRescheduleRecurring: vi.fn(),
+				onResume: vi.fn(),
+				onRunOnce: vi.fn(),
+				onCancelRunOnce
+			}
+		});
+
+		const state = screen.getByTestId('event-pause-state').textContent ?? '';
+		expect(state).toContain('runs once Tomorrow');
+		expect(state).toContain('then stays paused');
+		// Still a paused event: badge stays, no run controls.
+		expect(screen.getByTestId('event-paused')).toBeTruthy();
+		expect(screen.queryByTestId('event-skip')).toBeNull();
+		expect(screen.queryByTestId('event-run-once')).toBeNull();
+
+		await fireEvent.click(screen.getByTestId('event-cancel-run-once'));
+		expect(onCancelRunOnce).toHaveBeenCalledWith(event);
+	});
+
+	it('never offers Run once on a card that is not paused', () => {
+		render(EventCard, {
+			props: { event: toEvent(recurringJob()), canAdjust: true, onRescheduleRecurring: vi.fn(), onRunOnce: vi.fn() }
+		});
+		expect(screen.queryByTestId('event-run-once')).toBeNull();
+	});
+
+	it('a Guest sees that a paused card will run once but cannot change it', () => {
+		const runOnceAt = new Date(Date.now() + 86_400_000).toISOString();
+		render(EventCard, {
+			props: { event: pausedEvent({ runOnce: true, runOnceAt }), canAdjust: false, onCancelRunOnce: vi.fn() }
+		});
+		expect(screen.getByTestId('event-pause-state').textContent).toContain('runs once');
+		expect(screen.queryByTestId('event-cancel-run-once')).toBeNull();
+	});
+
 	it('a Guest sees that a card is paused but cannot resume it', () => {
 		render(EventCard, { props: { event: pausedEvent(), canAdjust: false, onResume: vi.fn() } });
 		expect(screen.getByTestId('event-paused')).toBeTruthy();

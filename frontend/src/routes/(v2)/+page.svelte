@@ -149,6 +149,22 @@
 			failToast("Couldn't resume the event. Try again.");
 		}
 	}
+	async function handleRunOnce(e: LogicalEvent) {
+		try {
+			await api.runOnceScheduledJob(e.key);
+			await reloadJobs();
+		} catch {
+			failToast("Couldn't set the event to run once. Try again.");
+		}
+	}
+	async function handleCancelRunOnce(e: LogicalEvent) {
+		try {
+			await api.cancelRunOnceScheduledJob(e.key);
+			await reloadJobs();
+		} catch {
+			failToast("Couldn't cancel the run. Try again.");
+		}
+	}
 	async function handleCancel(e: LogicalEvent) {
 		try {
 			await cancelEvent(e);
@@ -352,6 +368,8 @@
 						onUnskip={handleUnskip}
 						onPause={handlePause}
 						onResume={handleResume}
+						onRunOnce={handleRunOnce}
+						onCancelRunOnce={handleCancelRunOnce}
 						onCancel={handleCancel}
 						onClearOverride={handleClearOverride}
 						onMakePermanent={handleMakePermanent}

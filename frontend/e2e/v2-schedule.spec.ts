@@ -85,6 +85,57 @@ test.describe('v2 Schedule tab', () => {
 		await expect(card).toHaveCount(0, { timeout: 10000 });
 	});
 
+	test('a paused event can run once, survive a reload, be cancelled, and resume clears it', async ({
+		page
+	}) => {
+		const card = page.locator('[data-testid="event-card"]', { hasText: 'Heat to 101.25' });
+
+		await page.getByTestId('schedule-add').click();
+		const sheet = page.getByTestId('schedule-add-sheet');
+		await expect(sheet).toBeVisible();
+		await sheet.getByTestId('add-temp').fill('101.25');
+		await sheet.getByTestId('add-time').fill('07:45');
+		await sheet.getByTestId('add-submit').click();
+		await expect(card).toHaveCount(1, { timeout: 10000 });
+
+		await card.getByTestId('event-pause').click();
+		await expect(card.getByTestId('event-paused')).toBeVisible({ timeout: 10000 });
+
+		// Run once → still paused, but the state line names the one run.
+		await card.getByTestId('event-run-once').click();
+		await expect(card.getByTestId('event-pause-state')).toContainText('runs once', { timeout: 10000 });
+		await expect(card.getByTestId('event-pause-state')).toContainText('then stays paused');
+		await expect(card.getByTestId('event-paused')).toBeVisible();
+		await expect(card.getByTestId('event-cancel-run-once')).toBeVisible();
+		await expect(card.getByTestId('event-run-once')).toHaveCount(0);
+
+		// Server state: it survives a full reload.
+		await page.reload();
+		await expect(page.getByTestId('v2-schedule')).toBeVisible({ timeout: 15000 });
+		await expect(card.getByTestId('event-pause-state')).toContainText('runs once', { timeout: 10000 });
+
+		// Cancel run once → plain paused again.
+		await card.getByTestId('event-cancel-run-once').click();
+		await expect(card.getByTestId('event-pause-state')).toContainText("won't run until resumed", {
+			timeout: 10000
+		});
+		await expect(card.getByTestId('event-run-once')).toBeVisible();
+
+		// Run once, then Resume: the run-once goes with the pause — pausing again
+		// starts clean rather than resurrecting it.
+		await card.getByTestId('event-run-once').click();
+		await expect(card.getByTestId('event-cancel-run-once')).toBeVisible({ timeout: 10000 });
+		await card.getByTestId('event-resume').click();
+		await expect(card.getByTestId('event-pause')).toBeVisible({ timeout: 10000 });
+		await card.getByTestId('event-pause').click();
+		await expect(card.getByTestId('event-pause-state')).toContainText("won't run until resumed", {
+			timeout: 10000
+		});
+
+		await card.getByTestId('event-cancel').click();
+		await expect(card).toHaveCount(0, { timeout: 10000 });
+	});
+
 	test("a refused pause shows the server's explanation on the card and leaves it unpaused", async ({
 		page
 	}) => {
